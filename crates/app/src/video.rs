@@ -2076,7 +2076,7 @@ mod tests {
     }
 
     /// Full pipeline against the real driver database: restore a legacy default set, verify,
-    /// then re-apply the guide profile (with ULL) and verify again. Both legs
+    /// then re-apply the guide profile, as Fix all does, and verify again. Both legs
     /// really change driver values, so this proves imports write — and it ends
     /// on the guide configuration. Requires an NVIDIA GPU and elevation:
     /// `cargo test -p bdo-optimizer e2e_roundtrip -- --ignored --nocapture`
@@ -2087,7 +2087,7 @@ mod tests {
         let exe = resolve().expect("bundled inspector not found");
         for (settings, label) in [
             (default_settings(), "restore"),
-            (guide_settings(8, true), "apply"),
+            (guide_settings(8, false), "apply"),
         ] {
             let job = worker::start(exe.clone(), settings, label);
             let result = job
