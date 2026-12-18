@@ -490,6 +490,17 @@ enum Create {
 /// because whatever is staged runs with the privileges an attacker at that
 /// level already has.
 fn create_labelled(dir: &Path, elevated: bool) -> Result<(), Create> {
+    create_with_label(dir, elevated.then_some(HIGH_LABEL))
+}
+
+/// One mandatory label: no-write-up (NW) at the High integrity level (HI).
+/// `OICI` hands the label down to everything created inside. Without it only
+/// the folder is protected: a file made in it gets no label, Windows treats
+/// that as Medium, and an ordinary program could rewrite the staged tool's
+/// `.config` before the tool starts as administrator.
+const HIGH_LABEL: &str = "S:(ML;OICI;NW;;;HI)";
+
+fn create_with_label(dir: &Path, label: Option<&str>) -> Result<(), Create> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
@@ -505,18 +516,13 @@ fn create_labelled(dir: &Path, elevated: bool) -> Result<(), Create> {
         .chain(std::iter::once(0))
         .collect();
 
-    if !elevated {
+    let Some(label) = label else {
         // SAFETY: NUL-terminated path alive across the call; no attributes.
         let made = unsafe { CreateDirectoryW(PCWSTR(path.as_ptr()), None) };
         return finish(made, dir);
-    }
+    };
 
-    // SDDL for a system-access-control-list holding one mandatory label:
-    // no-write-up (NW) at the High integrity level (HI).
-    let sddl: Vec<u16> = "S:(ML;;NW;;;HI)"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let sddl: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     // SAFETY: `sddl` is NUL-terminated and alive across the call; `descriptor`
     // is a valid out-parameter the callee allocates.
@@ -569,6 +575,71 @@ fn finish(made: windows::core::Result<()>, dir: &Path) -> Result<(), Create> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same label one level down, which needs no admin rights: files made
+    /// inside inherit it, and a program at that level can still write, replace,
+    /// run and delete them. That is what the elevated app does at High.
+    #[test]
+    fn a_label_reaches_the_files_inside_and_keeps_them_usable() {
+        let dir = temp_root("label-inherit").join("staging");
+        let medium = HIGH_LABEL.replace("HI", "ME");
+        assert!(create_with_label(&dir, Some(&medium)).is_ok());
+        assert_eq!(
+            labelled(&std::fs::File::open(&dir).unwrap_or_else(|_| {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                    .open(&dir)
+                    .unwrap()
+            })),
+            Some(true)
+        );
+
+        let file = dir.join("tool.exe.config");
+        std::fs::write(&file, b"first").unwrap();
+        assert_eq!(labelled(&std::fs::File::open(&file).unwrap()), Some(true));
+        std::fs::write(&file, b"second").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+
+        // A program copied in still runs from there.
+        let system = std::env::var_os("SystemRoot").unwrap();
+        let tool = dir.join("where.exe");
+        std::fs::copy(Path::new(&system).join("System32").join("where.exe"), &tool).unwrap();
+        let ran = std::process::Command::new(&tool)
+            .arg("/?")
+            .output()
+            .unwrap();
+        assert!(ran.status.success());
+
+        // A folder made inside inherits it too, and it all deletes cleanly.
+        let inner = dir.join("extracted");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::write(inner.join("a.txt"), b"x").unwrap();
+        assert_eq!(
+            labelled(&std::fs::File::open(inner.join("a.txt")).unwrap()),
+            Some(true)
+        );
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    /// Run as administrator. A file made inside the folder must carry the
+    /// folder's protection, or an ordinary program could rewrite it.
+    #[test]
+    #[ignore = "needs an elevated run"]
+    fn files_inside_inherit_the_protection() {
+        assert!(bdo_launch::is_elevated(), "run this one as administrator");
+        let dir = create("bdo-optimizer-label-test").unwrap();
+        let file = dir.path().join("tool.exe.config");
+        std::fs::write(&file, b"first").unwrap();
+        assert_eq!(labelled(&std::fs::File::open(&file).unwrap()), Some(true));
+        // The elevated app itself can still rewrite and remove it.
+        std::fs::write(&file, b"second").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let path = dir.path().to_path_buf();
+        drop(dir);
+        let _ = std::fs::remove_dir_all(path);
+    }
 
     /// A junction needs no privilege to create, which is exactly why it is the
     /// threat here. Returns false where the harness cannot make one, so a

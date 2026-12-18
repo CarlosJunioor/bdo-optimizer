@@ -1338,18 +1338,13 @@ pub mod worker {
                 settings.len()
             ))
         } else {
-            // Keep the evidence: without it a verification failure cannot be
-            // debugged, because the export is deleted above. Only claim it was
-            // kept if writing it actually worked.
-            let kept = std::env::temp_dir().join("bdo-optimizer-verify-failed.nip");
-            let where_kept = match std::fs::write(&kept, &bytes) {
-                Ok(()) => format!(" (Export kept at {})", kept.display()),
-                Err(e) => format!(" (The export could not be saved for inspection: {e})"),
-            };
+            // The export is not kept. Saving it meant an administrator write
+            // to a fixed name in the temp folder, which another program could
+            // point somewhere else.
             Err(format!(
                 "Import ran but the driver database does not show the expected \
                  values on the \"{}\" profile. Open NVIDIA Profile Inspector \
-                 manually to check for a renamed profile.{where_kept}",
+                 manually to check for a renamed profile.",
                 super::PROFILE_NAME
             ))
         }

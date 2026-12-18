@@ -69,9 +69,9 @@ pub use error::LaunchError;
 mod win;
 #[cfg(windows)]
 pub use win::{
-    create_shortcut, find_bdo_install, find_process_id, is_elevated, launch_with_affinity,
-    launcher_trust, read_process_affinity, read_process_affinity_with_pid, shortcut_matches,
-    LauncherTrust,
+    create_shortcut, default_desktop_path, find_bdo_install, find_process_id, is_elevated,
+    launch_with_affinity, launcher_trust, read_process_affinity, read_process_affinity_with_pid,
+    shortcut_matches, LauncherTrust,
 };
 
 /// BDO only runs on Windows, so elsewhere it is never running.

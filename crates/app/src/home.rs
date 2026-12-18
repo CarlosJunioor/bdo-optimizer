@@ -325,11 +325,20 @@ impl App {
 
         #[cfg(windows)]
         if self.optimize.ask_trust {
+            let before = self.optimize.trust_ack;
             self.launcher_target_ui(ui);
-            // Confirming the path is the go-ahead it was waiting for.
-            if self.optimize.trust_ack {
+            // Confirming the path here, just now, is the go-ahead it was
+            // waiting for. A tick made earlier on another screen is not.
+            if self.optimize.trust_ack && before {
                 self.optimize.ask_trust = false;
-                self.one_click_affinity_shortcut();
+                self.optimize.trust_for_play = false;
+            } else if self.optimize.trust_ack {
+                self.optimize.ask_trust = false;
+                if std::mem::take(&mut self.optimize.trust_for_play) {
+                    self.play();
+                } else {
+                    self.one_click_affinity_shortcut();
+                }
                 self.monitor.user_changed();
             }
         }
@@ -384,7 +393,10 @@ impl App {
                     ui.label(RichText::new(sub).color(color));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if action(ui, icons::ARROW_SQUARE_OUT, "See it", false)
+                    // An admin app would open the browser as admin too.
+                    if self.benchmark.elevated {
+                        ui.label(RichText::new("Get it at nvidia.com").color(theme::INK_2));
+                    } else if action(ui, icons::ARROW_SQUARE_OUT, "See it", false)
                         .on_hover_text("Opens NVIDIA's page")
                         .clicked()
                     {

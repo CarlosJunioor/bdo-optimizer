@@ -264,6 +264,12 @@ fn check_latest() -> Result<UpdateMsg, String> {
     let out = hidden("curl.exe")
         .args([
             "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-filesize",
+            "2000000",
             "--max-time",
             "30",
             &format!("https://api.github.com/repos/{REPO}/releases/latest"),
@@ -288,6 +294,9 @@ fn check_latest() -> Result<UpdateMsg, String> {
             .flatten()
             .find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(suffix)))
             .and_then(|a| a["browser_download_url"].as_str())
+            // Only this repository's own release downloads. Anything else in
+            // the answer is not a file this app should fetch and run.
+            .filter(|url| url.starts_with(&format!("https://github.com/{REPO}/releases/download/")))
             .map(str::to_string)
     };
     let zip_url = asset_url("windows-x64.zip").ok_or("release has no windows-x64.zip asset")?;
@@ -365,6 +374,12 @@ fn apply(
     let zip = tmp.join("update.zip");
     run(hidden("curl.exe").args([
         "-fSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-filesize",
+        "200000000",
         "--max-time",
         "600",
         "-o",
@@ -378,7 +393,18 @@ fn apply(
     // attacker could swap in the window before it is opened — and swapping the
     // pair (archive + checksum) together would defeat the check entirely.
     // Nothing on disk is trusted for this comparison.
-    let sha_body = capture(hidden("curl.exe").args(["-fsSL", "--max-time", "60", sha_url]))?;
+    let sha_body = capture(hidden("curl.exe").args([
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-filesize",
+        "4096",
+        "--max-time",
+        "60",
+        sha_url,
+    ]))?;
     // Pin the archive before hashing it and keep the pin through extraction, so
     // the bytes tar unpacks are provably the bytes that matched the checksum.
     // Verifying a path and then handing that path to another program is the
@@ -643,7 +669,12 @@ fn staged_files(inner: &Path) -> Result<Vec<StagedFile>, String> {
         // a stale PresentMon or inspector whose hash no longer matches.
         let entry = entry.map_err(|e| format!("could not read the extracted release: {e}"))?;
         let src = entry.path();
-        if !src.is_file() {
+        // The entry's own type, not what a link in the archive points at.
+        let plain_file = entry
+            .file_type()
+            .map_err(|e| format!("could not read the extracted release: {e}"))?
+            .is_file();
+        if !plain_file {
             continue;
         }
         let handle = std::fs::OpenOptions::new()

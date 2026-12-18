@@ -1,36 +1,50 @@
 <div align="center">
 
-<img width="250" height="250" alt="BDO Optimizer logo" src="https://github.com/user-attachments/assets/258ec50e-8407-4397-91c2-ea1bcb1cec1a" />
+<img src="assets/banner.png" alt="BDO Optimizer for Black Desert Online. More FPS, one click: 116 to 164 average FPS on the test PC. Before 116, CPU cores on 142, everything on 164." width="100%">
 
 # BDO Optimizer
 
-**More FPS in Black Desert Online, in one click. Then measure it on your own PC.**
+**More FPS in Black Desert Online, in one click. Free and open source.**
 
-### 116 → 164 FPS on the test PC (+42%)
+[![Download](https://img.shields.io/badge/Download-for_Windows-2BE37C?style=for-the-badge)](https://github.com/CarlosJunioor/bdo-optimizer/releases/latest)
 
-The 1% low, which is what you feel in heavy fights, went from 61 to 89 (+46%).
-[See how it was measured](#-results)
-
-![Rust](https://img.shields.io/badge/Rust-2021-orange)
-![Platform](https://img.shields.io/badge/BDO_workflow-Windows-0078D4)
 ![License](https://img.shields.io/badge/license-MIT-blue)
+![Platform](https://img.shields.io/badge/Windows-10_%2F_11-0078D4)
+![Rust](https://img.shields.io/badge/Rust-2021-orange)
+
+</div>
+
+## What you get
+
+- **More FPS.** On the test PC, average FPS went from 116 to 164 (+42%), and the 1% low,
+  which is what you feel in heavy fights, went from 61 to 89 (+46%).
+- **One click.** Press **Fix all** and the app turns on the settings that suit your hardware.
+- **It stays on.** If a game patch or a driver update switches something off, the app shows it in red.
+- **Proof on your own PC.** The built-in FPS test records a run with and without, and shows the difference.
+- **Easy to undo.** Every change has an **Undo** button.
+
+The CPU cores setting alone gave +11% to +24% on the test PC. The rest of the gain also
+includes a PC restart and a closed background app, so your number will be different.
+[See how it was measured](#-results).
+
+## Three steps
+
+1. [Download](https://github.com/CarlosJunioor/bdo-optimizer/releases/latest) the zip, extract it and run `bdo-optimizer.exe`.
+2. Press **Fix all**.
+3. Press **Play**.
+
+<div align="center">
 
 <img src="assets/screenshot.png" alt="BDO Optimizer Home screen with all four settings on: CPU cores, Game graphics, Windowed mode and NVIDIA profile" width="720">
 
-<br>
+<br><br>
 
-A free, open-source Windows app for Black Desert Online players. It finds the right
-settings for your hardware, turns them on with **Fix all**, warns you if something
-switches them off later, and records your FPS so you can see whether they helped.
+Works with Intel and AMD processors, and NVIDIA, AMD Radeon and Intel graphics cards.
 
-Intel and AMD processors. NVIDIA and AMD Radeon graphics cards.
-
-The affinity recommendations are based on
+The settings follow
 [ACanadianDude's Ultimate BDO Performance Guide](https://docs.google.com/document/d/1cyLaDiPL_B6nOZw_qPE_wOGuoeRT-qddTjevTFoFBkg).
 
-<br>
-
-[**Download**](#-download) · [**Results**](#-results) · [**What it does**](#-what-it-does) · [**Safe first run**](#-safe-first-run) · [**Benchmarking**](#-repeatable-benchmark-method) · [**Troubleshooting**](#-troubleshooting)
+[**Download**](#-download) · [**Results**](#-results) · [**What it does**](#-what-it-does) · [**Supported hardware**](#-supported-hardware) · [**Security**](#-security-notes) · [**Troubleshooting**](#-troubleshooting)
 
 </div>
 
@@ -50,6 +64,7 @@ The affinity recommendations are based on
 - [Permissions and anti-cheat behavior](#-permissions-and-anti-cheat-behavior)
 - [Saved data](#-saved-data)
 - [Platform support](#-platform-support)
+- [Security notes](#-security-notes)
 - [Troubleshooting](#-troubleshooting)
 - [Contributing](#-contributing)
 - [License](#-license)
@@ -104,8 +119,9 @@ graphics card is the limit, expect less. The FPS test in the app gives you your 
 | 📊 **Compares against a real baseline** | Saved runs contain raw frame times and locally calculated average FPS, P1 low, and time-weighted low metrics. |
 | 🟩 **Applies the guide's NVIDIA driver-profile tweaks** *(optional)* | Merge-imports the per-game "Black Desert" profile through the bundled NVIDIA Profile Inspector and verifies the result against the driver database. Nothing global changes, and one click restores the previous profile. |
 | 🟥 **Guides AMD Radeon users through the guide's driver settings** | On AMD GPUs the app shows the exact Adrenalin steps (Enhanced Sync on, Wait for Vertical Refresh off, per-game). Manual by design — AMD offers no safe way for an external app to write per-game driver profiles. |
-| 📝 **Applies the guide's config-file tweaks** *(optional)* | Sets PostFilter and Tessellation off in `GameOption.txt` and every UserCache `gamevariable.xml`, backing each file up first, with a one-click restore. |
-| ⚡ **Turns everything on in one click** | **Fix all** covers CPU cores, game graphics, Windows' "Optimizations for windowed games" and, on NVIDIA cards, the driver profile. It asks for admin only when the driver profile needs it. **Options → Undo everything** puts the old values back. |
+| 📝 **Applies the guide's config-file tweaks** *(optional)* | Sets five guide settings ([listed below](#-game-config-files-optional)) in `GameOption.txt` and every UserCache `gamevariable.xml`, backing each file up first, with a one-click restore. |
+| ⚡ **Turns everything on in one click** | **Fix all** covers CPU cores, game graphics, Windows' "Optimizations for windowed games" and, on NVIDIA cards, the driver profile. It asks for admin only when the driver profile needs it. **Options → Undo everything** puts the old values back. Delete the desktop shortcut to stop using the CPU cores setting. |
+| 🆕 **Tracks your NVIDIA driver** | Shows the installed driver, tells you when a newer one is out and whether NVIDIA lists Black Desert changes for it, and records the driver with every FPS run. |
 | 🏷️ **Shows its version** | The current package version appears in the app header. |
 
 ---
@@ -222,11 +238,17 @@ Affinity is applied only to that launch chain. To restore the default:
 3. Delete the optional optimized desktop shortcut if you no longer want it.
 
 > [!IMPORTANT]
-> There is no persistent service to disable. BDO Optimizer never writes global
-> driver settings, global Windows settings, registry priority tweaks, or the
-> running game process. The only driver change it can make is the optional,
-> user-initiated NVIDIA per-game "Black Desert" profile described below — and
-> that has its own **Restore previous settings** button.
+> There is no background service. BDO Optimizer never writes to the running game.
+> Everything **Fix all** changes:
+>
+> - a desktop shortcut that starts the launcher as administrator on the chosen cores;
+> - five values in your Black Desert settings files, with a backup;
+> - "Optimizations for windowed games" for your Windows user, which applies to all your
+>   DirectX games, not only Black Desert;
+> - on NVIDIA cards, the "Black Desert" driver profile only. This sets power management
+>   to Adaptive for the game, even if your global setting is "Prefer maximum performance".
+>
+> **Undo** reverses each one, except the shortcut, which you delete yourself.
 
 ---
 
@@ -286,8 +308,9 @@ written in its own format. The same list is shown in the app before you apply.
 
 - The first time a file is changed, its original is copied to
   `<name>.bdo-optimizer.bak` next to it; **Restore from backup** copies the
-  originals back. Later applies never overwrite the backup, so the restore
-  point is always the pre-optimizer state.
+  originals back. Later applies never overwrite the backup. After a restore the
+  backup is set aside as `.bak.previous`, and the next apply takes a fresh one, so the restore
+  point is always the state just before the app's latest changes.
 - Only those specific values change — every other byte of the files is
   preserved.
 - The buttons refuse to run while BDO is open, because the game rewrites these
@@ -330,8 +353,8 @@ system reach a similar temperature before each pass.
 The top of **FPS test** compares the newest run of each kind. Changes under 6% count
 as **No clear difference**, and runs more than a day apart are not compared.
 
-For other pairs, open **All runs** and select exactly one **Baseline** and one optimized session. The comparison always
-uses Baseline as A and Optimized as B, so the displayed delta is `B − A`.
+For other pairs, open **All runs** and pick one **Off** run and one **On** run. The comparison always
+uses Off as A and On as B, so the displayed delta is `B − A`.
 
 > [!TIP]
 > Aim for at least **1,000 captured frames**; shorter runs are marked low
@@ -385,6 +408,12 @@ temporary directory and deleted when the capture worker finishes, on every exit
 path including errors. The saved session JSON keeps the raw frame times.
 **No benchmark data is uploaded.**
 
+### Network access
+
+When it starts, the app asks GitHub whether a newer version exists. On PCs with a recent
+NVIDIA card (RTX or GTX 16) it also reads NVIDIA's public driver list. Both are plain downloads: nothing about your
+PC, your settings or your runs is sent. Updates are downloaded only when you click **Update**.
+
 ---
 
 ## 🖥️ Platform support
@@ -400,6 +429,25 @@ path including errors. The saved session JSON keeps the raw frame times.
 BDO itself is not supported through this app on Linux or macOS. The launch
 library contains generic non-Windows helpers, but the desktop BDO Apply and
 Measure flow intentionally exposes only supported Windows behavior.
+
+---
+
+## 🛡️ Security notes
+
+The code was reviewed for security before v0.6.1. Two limits remain, and both need a harmful
+program to already be running on your PC:
+
+- **The build is not code-signed.** Windows shows an "unknown publisher" warning. When the app
+  restarts as administrator, Windows loads it from the folder you unzipped it into, so keep
+  that folder somewhere other programs do not write to. A folder under `C:\Program Files` is the
+  safest place.
+- **Updates are trusted because they come from this GitHub repository.** The app checks the
+  download against the published checksum and only accepts files from this repository's
+  releases. It does not verify a separate signature.
+
+If your game folder is somewhere any program can change, the app warns you before it starts
+the launcher as administrator. Found a problem? Please
+[open an issue](https://github.com/CarlosJunioor/bdo-optimizer/issues).
 
 ---
 
@@ -523,6 +571,6 @@ BDO Optimizer is licensed under the [MIT License](LICENSE).
 
 <div align="center">
 
-Made for the BDO community · [Report an issue](https://github.com/CarlosJunioor/bdo-optimizer/issues)
+Made for the BDO community · Not affiliated with Pearl Abyss or NVIDIA · [Report an issue](https://github.com/CarlosJunioor/bdo-optimizer/issues)
 
 </div>

@@ -93,7 +93,7 @@ pub fn mask_to_cores(mask: u64) -> Vec<usize> {
 ///
 /// Produces, for mask `555`, `steam == false`, and launcher dir
 /// `C:\Games\BDO`:
-/// `/d /c cd /d "C:\Games\BDO" && start "" /affinity 555 "BlackDesertLauncher.exe"`
+/// `/d /c cd /d "C:\Games\BDO" && start "" /affinity 555 "C:\Games\BDO\BlackDesertLauncher.exe"`
 ///
 /// # Why `cd /d` and not just the working directory
 ///
@@ -135,9 +135,13 @@ pub fn build_cmd_arguments(
 ) -> Result<String, LaunchError> {
     reject_cmd_unsafe(launcher_dir)?;
     reject_cmd_unsafe(launcher_filename)?;
+    // The full path, never the bare name: `start` searches for a bare name, and
+    // the user's own PATH and App Paths entries steer that search. This command
+    // runs elevated, so whatever the search found would run as administrator.
+    let dir = launcher_dir.trim_end_matches('\\');
     let mut args = format!(
         "/d /v:off /c cd /d \"{launcher_dir}\" && start \"\" /affinity {mask_hex} \
-         \"{launcher_filename}\""
+         \"{dir}\\{launcher_filename}\""
     );
     if steam {
         args.push_str(" -steam");
@@ -402,7 +406,7 @@ mod tests {
     fn cmd_arguments_basic() {
         assert_eq!(
             build_cmd_arguments("555", false, r"C:\Games\BDO", "BlackDesertLauncher.exe").unwrap(),
-            "/d /v:off /c cd /d \"C:\\Games\\BDO\" && start \"\" /affinity 555 \"BlackDesertLauncher.exe\""
+            "/d /v:off /c cd /d \"C:\\Games\\BDO\" && start \"\" /affinity 555 \"C:\\Games\\BDO\\BlackDesertLauncher.exe\""
         );
     }
 
@@ -410,7 +414,7 @@ mod tests {
     fn cmd_arguments_steam() {
         assert_eq!(
             build_cmd_arguments("554", true, r"C:\Games\BDO", "BlackDesertLauncher.exe").unwrap(),
-            "/d /v:off /c cd /d \"C:\\Games\\BDO\" && start \"\" /affinity 554 \"BlackDesertLauncher.exe\" -steam"
+            "/d /v:off /c cd /d \"C:\\Games\\BDO\" && start \"\" /affinity 554 \"C:\\Games\\BDO\\BlackDesertLauncher.exe\" -steam"
         );
     }
 
@@ -431,7 +435,7 @@ mod tests {
         );
         assert_eq!(
             args,
-            "/d /v:off /c cd /d \"C:\\BDO EUW\\BlackDesert\" && start \"\" /affinity 555 \"BlackDesertLauncher.exe\""
+            "/d /v:off /c cd /d \"C:\\BDO EUW\\BlackDesert\" && start \"\" /affinity 555 \"C:\\BDO EUW\\BlackDesert\\BlackDesertLauncher.exe\""
         );
     }
 

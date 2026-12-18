@@ -74,6 +74,8 @@ pub struct OptimizeState {
     pub trust_ack: bool,
     /// An elevating step was clicked and is waiting for that confirmation.
     pub ask_trust: bool,
+    /// The path question came from Play, so confirming it starts the game.
+    pub trust_for_play: bool,
 }
 
 impl OptimizeState {
@@ -320,7 +322,7 @@ impl App {
             #[cfg(windows)]
             update: crate::update::UpdateState::new(cc.egui_ctx.clone()),
             #[cfg(windows)]
-            driver: crate::driver::DriverCheck::new(cc.egui_ctx.clone()),
+            driver: crate::driver::DriverCheck::idle(),
             monitor: crate::status::Monitor::new(),
             fix_on_start: std::env::args()
                 .find_map(|a| Some(a.strip_prefix("--fix=")?.to_string())),
@@ -529,7 +531,13 @@ impl eframe::App for App {
         self.drive_overlay(&ui.ctx().clone());
         self.monitor_tick(&ui.ctx().clone());
         #[cfg(windows)]
-        self.driver.poll();
+        {
+            // Only a PC with an NVIDIA card has a reason to ask NVIDIA.
+            if self.gpu_driver().is_some() {
+                self.driver.start(ui.ctx().clone());
+            }
+            self.driver.poll();
+        }
 
         // The GL clear is transparent for the overlay viewport's sake, so any
         // pixel the panels miss (stroke insets, rounded corners) would show the

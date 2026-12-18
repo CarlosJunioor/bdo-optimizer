@@ -750,6 +750,26 @@ pub fn restore_files(root: &Path, paths: &[PathBuf], safe: &dyn Fn() -> bool) ->
 fn restore_one(root: &Path, path: &Path) -> Result<FileChange, String> {
     let (_pinned, path) = pin_and_verify(root, path)?;
     let path = path.as_path();
+    let change = restore_pinned(path)?;
+    if change == FileChange::Restored {
+        // The backup has done its job. Left in place it would be reused by the
+        // next undo, putting back values from the first fix over anything the
+        // player chose in between. Set aside, the next fix takes a fresh one.
+        let backup = backup_path(path);
+        let mut previous = backup.clone().into_os_string();
+        previous.push(".previous");
+        let _ = std::fs::remove_file(&previous);
+        std::fs::rename(&backup, &previous).map_err(|e| {
+            format!(
+                "restored, but the old backup could not be set aside ({e}); delete {} by hand",
+                backup.display()
+            )
+        })?;
+    }
+    Ok(change)
+}
+
+fn restore_pinned(path: &Path) -> Result<FileChange, String> {
     let backup = backup_path(path);
     let usable = std::fs::metadata(&backup).is_ok_and(|m| m.is_file() && m.len() > 0);
     if !usable {
@@ -1627,6 +1647,33 @@ mod tests {
         let restored = restore_files(&dir, &paths, always_safe());
         assert_eq!(restored[0].result.as_ref().unwrap(), &FileChange::Restored);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), GAME_OPTION);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Fix, undo, change it in the game, fix, undo: the second undo must give
+    /// back the player's own choice, not the value from before the first fix.
+    #[test]
+    fn a_second_undo_restores_what_the_player_chose_in_between() {
+        let dir = temp_dir("second-undo");
+        let file = dir.join("GameOption.txt");
+        std::fs::write(&file, GAME_OPTION).unwrap();
+        let paths = vec![file.clone()];
+
+        apply_files(&dir, &paths, always_safe());
+        restore_files(&dir, &paths, always_safe());
+        let chosen = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("Tessellation = 1", "Tessellation = 0");
+        assert_ne!(
+            chosen, GAME_OPTION,
+            "the fixture must hold Tessellation = 1"
+        );
+        std::fs::write(&file, &chosen).unwrap();
+
+        apply_files(&dir, &paths, always_safe());
+        restore_files(&dir, &paths, always_safe());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), chosen);
 
         std::fs::remove_dir_all(dir).unwrap();
     }

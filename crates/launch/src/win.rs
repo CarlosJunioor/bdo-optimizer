@@ -1111,7 +1111,7 @@ fn any_shortcut_is_ours(dir: &Path, comspec: &Path, args: &str) -> bool {
         .any(|path| shortcut_is_ours(&path, comspec, args))
 }
 
-fn default_desktop_path() -> Result<PathBuf, LaunchError> {
+pub fn default_desktop_path() -> Result<PathBuf, LaunchError> {
     let dirs = directories::UserDirs::new()
         .ok_or_else(|| LaunchError::Os("could not resolve user directories".to_string()))?;
     let desktop = dirs
@@ -1709,11 +1709,11 @@ mod tests {
     fn elevated_shell_params_matches_cmd_arguments() {
         assert_eq!(
             elevated_shell_params(0x555, false, r"C:\Games\BDO", "BlackDesertLauncher.exe").unwrap(),
-            "/d /v:off /c cd /d \"C:\\Games\\BDO\" && start \"\" /affinity 555 \"BlackDesertLauncher.exe\""
+            "/d /v:off /c cd /d \"C:\\Games\\BDO\" && start \"\" /affinity 555 \"C:\\Games\\BDO\\BlackDesertLauncher.exe\""
         );
         assert_eq!(
             elevated_shell_params(0x554, true, r"C:\Games\BDO", "BlackDesertLauncher.exe").unwrap(),
-            "/d /v:off /c cd /d \"C:\\Games\\BDO\" && start \"\" /affinity 554 \"BlackDesertLauncher.exe\" -steam"
+            "/d /v:off /c cd /d \"C:\\Games\\BDO\" && start \"\" /affinity 554 \"C:\\Games\\BDO\\BlackDesertLauncher.exe\" -steam"
         );
     }
 

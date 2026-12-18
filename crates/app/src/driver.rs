@@ -30,6 +30,7 @@ pub enum Verdict<'a> {
 pub struct DriverCheck {
     rx: Receiver<Vec<Release>>,
     releases: Option<Vec<Release>>,
+    started: bool,
 }
 
 // ponytail: the ids are RTX 5080 on Windows 11. Every RTX and GTX 16 card gets
@@ -38,11 +39,37 @@ pub struct DriverCheck {
 const LIST_URL: &str = "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&psfid=131&pfid=1066&osID=135&languageCode=1033&beta=0&isWHQL=0&dltype=-1&dch=1&upCRD=0&sort1=0&numberOfResults=20";
 
 impl DriverCheck {
-    pub fn new(ctx: egui::Context) -> Self {
+    /// Nothing is asked until [`Self::start`]: a PC without an NVIDIA card has
+    /// no reason to contact NVIDIA.
+    pub fn idle() -> Self {
+        Self {
+            rx: channel().1,
+            releases: None,
+            started: false,
+        }
+    }
+
+    pub fn start(&mut self, ctx: egui::Context) {
+        if self.started {
+            return;
+        }
+        self.started = true;
         let (tx, rx) = channel();
+        self.rx = rx;
         std::thread::spawn(move || {
             let out = crate::update::hidden("curl.exe")
-                .args(["-fsSL", "--proto", "=https", "--max-time", "30", LIST_URL])
+                .args([
+                    "-fsSL",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--max-filesize",
+                    "2000000",
+                    "--max-time",
+                    "30",
+                    LIST_URL,
+                ])
                 .output();
             if let Ok(out) = out {
                 if out.status.success() {
@@ -51,7 +78,6 @@ impl DriverCheck {
                 }
             }
         });
-        Self { rx, releases: None }
     }
 
     pub fn poll(&mut self) {
@@ -174,7 +200,8 @@ mod tests {
                 installed_version(gpu)
             );
         }
-        let mut check = DriverCheck::new(egui::Context::default());
+        let mut check = DriverCheck::idle();
+        check.start(egui::Context::default());
         for _ in 0..40 {
             check.poll();
             std::thread::sleep(std::time::Duration::from_millis(500));

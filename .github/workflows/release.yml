@@ -27,6 +27,10 @@ jobs:
       # to point at different code, and this workflow compiles and publishes the
       # binary the in-app updater installs automatically.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The build runs hundreds of crates' build scripts; none of them
+          # needs the checkout token left behind in .git/config.
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
 
       # A tag that disagrees with the version compiled into the binary makes
@@ -73,6 +77,8 @@ jobs:
           Copy-Item vendor\nvidiaProfileInspector\nvidiaProfileInspector.exe.config $dir\
           Copy-Item vendor\nvidiaProfileInspector\LICENSE.txt $dir\nvidiaProfileInspector-LICENSE.txt
           Copy-Item vendor\nvidiaProfileInspector\VERSION.txt $dir\nvidiaProfileInspector-VERSION.txt
+          # The fonts are built into the exe; their licences travel with it.
+          Copy-Item crates\app\assets\fonts\OFL-*.txt $dir\
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
           $hash = (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash
           "$hash  $dir.zip" | Out-File -Encoding ascii "$dir.zip.sha256"
@@ -90,10 +96,14 @@ jobs:
           @'
           ## What's new in __TAG__
 
-          - Hardened the updater, release workflow, and privileged Windows operations.
-          - Made NVIDIA profile changes reversible without losing existing custom values.
-          - Fixed CPU topology and V-Cache detection across processor groups.
-          - Improved benchmark CSV parsing, session error reporting, and launch reliability.
+          - New look: every setting is a tile that shows whether it is really on, and warns you when something switches it off.
+          - **Fix all** turns everything on in one click.
+          - FPS test shows all the numbers, FPS over time, and which graphics driver each run used.
+          - Tells you when a newer NVIDIA driver is out and whether it lists Black Desert changes.
+          - Better choices for Intel processors and laptops; works with AMD Radeon and Intel graphics.
+          - Security hardening from a full review of the launcher, updater and driver-profile code.
+
+          **Updating from an older version?** Press **Fix all** once. It replaces the desktop shortcut with a safer one. If you made your own copy of the shortcut, delete it and use the new one.
 
           ## How to download
 
@@ -121,7 +131,7 @@ jobs:
 
           `gh attestation verify <zip> --repo __REPO__`
 
-          Bundled PresentMon (Intel, MIT) and NVIDIA Profile Inspector (Orbmu2k, MIT) — licenses are in the zip.
+          Bundled PresentMon (Intel, MIT) and NVIDIA Profile Inspector (Orbmu2k, MIT) — licenses are in the zip, with the SIL Open Font License for the built-in Saira and IBM Plex fonts.
           </details>
           '@ -replace '__SHA256__', $env:SHA256 -replace '__TAG__', $env:TAG -replace '__REPO__', $env:REPO | Out-File -Encoding utf8 notes.md
 

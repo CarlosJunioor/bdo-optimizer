@@ -187,6 +187,8 @@ impl App {
         let Some(path) = self.optimize.launcher_path() else {
             self.optimize.launcher_trust = None;
             self.optimize.trust_ack = false;
+            self.optimize.ask_trust = false;
+            self.optimize.trust_for_play = false;
             return;
         };
         if self
@@ -199,7 +201,10 @@ impl App {
         }
         let trust = bdo_launch::launcher_trust(&path);
         self.optimize.launcher_trust = Some((path, trust));
+        // A question about the old path, and what was waiting on it, go too.
         self.optimize.trust_ack = false;
+        self.optimize.ask_trust = false;
+        self.optimize.trust_for_play = false;
     }
 
     /// What the elevating actions are allowed to assume the user has agreed to.
@@ -316,6 +321,7 @@ impl App {
     #[cfg(windows)]
     pub(crate) fn play(&mut self) {
         if self.needs_trust() {
+            self.optimize.trust_for_play = true;
             return;
         }
         self.optimize.launch_result = Some(win_actions::launch(
@@ -619,6 +625,8 @@ impl App {
             return;
         }
         // A confirmation belongs to one path, so this re-reads the verdict first.
+        // Whatever Play was waiting for, this click asked for the shortcut.
+        self.optimize.trust_for_play = false;
         if self.needs_trust() {
             return;
         }
@@ -1327,7 +1335,6 @@ impl App {
                 "Remove faraway effects",
                 "on — culls distant particle effects",
             ),
-            ("Character optimization", "off — the guide does not use it"),
         ] {
             ui.label(
                 RichText::new(format!("• {setting}: {effect}"))
@@ -1577,7 +1584,10 @@ mod win_actions {
         };
         let mut opts = ShortcutOptions::new(launcher, mask_hex.to_string());
         opts.steam = steam;
-        bdo_launch::shortcut_matches(&opts)
+        // Only the file about to be written: a look-alike elsewhere on the
+        // desktop must not stop this one from being checked and replaced.
+        opts.destination = bdo_launch::default_desktop_path().ok();
+        opts.destination.is_some() && bdo_launch::shortcut_matches(&opts)
     }
 
     pub fn launch(

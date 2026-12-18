@@ -608,13 +608,13 @@ impl App {
                 ui.label(
                     RichText::new(
                         "Benchmarking needs administrator rights for Windows event tracing — \
-                         use Restart as administrator above.",
+                         use Restart as admin above.",
                     )
                     .color(ERR),
                 )
                 .on_hover_text(
                     "PresentMon captures frames through Windows ETW, which only an elevated \
-                     (administrator) process may open. Use the 'Restart as administrator' \
+                     (administrator) process may open. Use the 'Restart as admin' \
                      button above, then try again.",
                 );
             }
