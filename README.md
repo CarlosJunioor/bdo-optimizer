@@ -4,28 +4,33 @@
 
 # BDO Optimizer
 
-**Inspect your PC, safely apply BDO CPU affinity, and prove the gain locally.**
+**More FPS in Black Desert Online, in one click. Then measure it on your own PC.**
+
+### 116 → 164 FPS on the test PC (+42%)
+
+The 1% low, which is what you feel in heavy fights, went from 61 to 89 (+46%).
+[See how it was measured](#-results)
 
 ![Rust](https://img.shields.io/badge/Rust-2021-orange)
 ![Platform](https://img.shields.io/badge/BDO_workflow-Windows-0078D4)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-<img src="assets/screenshot.png" alt="BDO Optimizer — Inspect tab showing detected hardware and the recommended affinity mask" width="720">
+<img src="assets/screenshot.png" alt="BDO Optimizer Home screen with all four settings on: CPU cores, Game graphics, Windowed mode and NVIDIA profile" width="720">
 
 <br>
 
-BDO Optimizer is an open-source desktop app for Black Desert Online players who
-want a hardware-aware CPU-affinity recommendation and a repeatable way to check
-whether it improves frame rate and frame pacing on their own PC.
+A free, open-source Windows app for Black Desert Online players. It finds the right
+settings for your hardware, turns them on with **Fix all**, warns you if something
+switches them off later, and records your FPS so you can see whether they helped.
 
-`Inspect hardware → Apply safely → Verify read-only → Measure baseline and optimized → Compare`
+Intel and AMD processors. NVIDIA and AMD Radeon graphics cards.
 
 The affinity recommendations are based on
 [ACanadianDude's Ultimate BDO Performance Guide](https://docs.google.com/document/d/1cyLaDiPL_B6nOZw_qPE_wOGuoeRT-qddTjevTFoFBkg).
 
 <br>
 
-[**Download**](#-download) · [**What it does**](#-what-it-does) · [**Safe first run**](#-safe-first-run) · [**Benchmarking**](#-repeatable-benchmark-method) · [**Troubleshooting**](#-troubleshooting)
+[**Download**](#-download) · [**Results**](#-results) · [**What it does**](#-what-it-does) · [**Safe first run**](#-safe-first-run) · [**Benchmarking**](#-repeatable-benchmark-method) · [**Troubleshooting**](#-troubleshooting)
 
 </div>
 
@@ -33,7 +38,9 @@ The affinity recommendations are based on
 
 ## 📑 Table of contents
 
+- [Results](#-results)
 - [What it does](#-what-it-does)
+- [Supported hardware](#-supported-hardware)
 - [Download](#-download)
 - [Requirements](#-requirements)
 - [Safe first run](#-safe-first-run)
@@ -49,20 +56,76 @@ The affinity recommendations are based on
 
 ---
 
+## 📈 Results
+
+Real grinding with a stream playing in the browser, not an empty benchmark scene.
+Ryzen 7 9800X3D, RTX 5080, DirectX 12, 2560 pixels wide, DLSS Ultra Quality, December 2026.
+
+| | Before | CPU cores only | Everything on | Gain |
+|---|---:|---:|---:|---:|
+| **Average FPS** | 116 | 142 | **164** | **+42%** |
+| **1% low** | 61 | 75 | **89** | **+46%** |
+| **0.1% low** | 35 | 53 | **55** | **+57%** |
+
+<img src="assets/fps-test.png" alt="FPS test screen comparing a run without the CPU cores setting, 118 FPS, with a run using it, 148 FPS" width="720">
+
+**What to expect on your PC:** it depends on your hardware. The CPU cores setting helps
+when the processor is what holds your FPS back, which is common in Black Desert. If your
+graphics card is the limit, expect less. The FPS test in the app gives you your own number.
+
+<details>
+<summary><b>How it was measured, and what it does not prove</b></summary>
+<br>
+
+- One PC and one 10-minute recording per column, with PresentMon. The table uses the same
+  stretch of each recording, from 1:00 to 8:20, to leave out loading in and stopping.
+  The screenshot shows the full recordings, so its numbers are slightly different.
+- Real fights are never identical. Runs on this PC vary by about 10%.
+- The PC was in light use by another program during part of the "Before" run. Over the
+  cleanest part of both runs, CPU cores alone gave +11%, so +11% to +24% is the fair range.
+- Windowed mode was already on in the "Before" run.
+- Before the "Everything on" run the PC was also restarted and a loot tracker was closed, so
+  not all of the last step comes from the app. A later run with the tracker open had a 1% low of 87.
+- Not yet measured on Intel processors or AMD graphics cards. If you have one,
+  [share your result](https://github.com/CarlosJunioor/bdo-optimizer/issues).
+
+</details>
+
+---
+
 ## ✨ What it does
 
 | Feature | Details |
 |---|---|
 | 🔍 **Explains the relevant hardware** | CPU model and topology, L1/L2/L3 cache, AMD X3D V-Cache CCDs, RAM, GPU and driver details, and local storage. |
-| 🧠 **Recommends an affinity mask for any CPU** | The guide's published masks for the CPUs it names, and a mask derived from live topology for everything else — Intel hybrid parts run on their P-cores (by reported efficiency class), X3D parts on the V-Cache CCD, multi-CCD parts on one CCD, SMT parts on one thread per physical core. Alternate masks worth A/B testing come with it. |
+| 🧠 **Recommends an affinity mask for any CPU** | The guide's published masks for the CPUs it names, and a mask derived from live topology for everything else — hybrid parts with six or more performance cores run on those (by reported efficiency class), laptops with fewer are left alone, X3D parts on the V-Cache CCD, multi-CCD parts on one CCD, SMT parts on one thread per physical core. Alternate masks worth A/B testing come with it. |
 | 🛡️ **Applies affinity without touching the running game** | BDO inherits the mask from `BlackDesertLauncher.exe`. |
 | ✅ **Verifies before measuring** | The app reads the running process affinity and blocks an optimized capture until it matches the selected mask. |
 | 📊 **Compares against a real baseline** | Saved runs contain raw frame times and locally calculated average FPS, P1 low, and time-weighted low metrics. |
 | 🟩 **Applies the guide's NVIDIA driver-profile tweaks** *(optional)* | Merge-imports the per-game "Black Desert" profile through the bundled NVIDIA Profile Inspector and verifies the result against the driver database. Nothing global changes, and one click restores the previous profile. |
 | 🟥 **Guides AMD Radeon users through the guide's driver settings** | On AMD GPUs the app shows the exact Adrenalin steps (Enhanced Sync on, Wait for Vertical Refresh off, per-game). Manual by design — AMD offers no safe way for an external app to write per-game driver profiles. |
 | 📝 **Applies the guide's config-file tweaks** *(optional)* | Sets PostFilter and Tessellation off in `GameOption.txt` and every UserCache `gamevariable.xml`, backing each file up first, with a one-click restore. |
-| ⚡ **Applies the safe settings in one click** | The config-file tweaks, Windows' "Optimizations for windowed games", and — when the app runs as administrator on an NVIDIA GPU — the driver profile, each reported as its own step and reversed by one **Undo all of it**. Memory compression and HAGS stay on their own buttons: one needs a reboot, the other affects every application. |
+| ⚡ **Turns everything on in one click** | **Fix all** covers CPU cores, game graphics, Windows' "Optimizations for windowed games" and, on NVIDIA cards, the driver profile. It asks for admin only when the driver profile needs it. **Options → Undo everything** puts the old values back. |
 | 🏷️ **Shows its version** | The current package version appears in the app header. |
+
+---
+
+## 🧩 Supported hardware
+
+| | CPU cores | Game graphics | Windowed mode | Driver settings |
+|---|---|---|---|---|
+| **NVIDIA GeForce** | ✅ | ✅ | ✅ | ✅ One click |
+| **AMD Radeon** | ✅ | ✅ | ✅ | Two switches you set yourself. **Options → AMD Radeon** shows where |
+| **Intel graphics** | ✅ | ✅ | ✅ | None needed |
+
+**CPU cores** works on AMD Ryzen and Intel Core, including Intel chips with performance and
+efficiency cores. Some processors are better left alone, such as a 6-core without
+Hyper-Threading or a laptop with only two or four performance cores. The app then hides that
+setting.
+
+Intel and Radeon were checked with automated tests and simulated hardware, not on real PCs
+yet. [Tell us](https://github.com/CarlosJunioor/bdo-optimizer/issues) if
+something looks wrong.
 
 ---
 
@@ -129,24 +192,26 @@ PresentMon; keep the two executables together.
 
 ## 🚀 Safe first run
 
-### Step 1 — Inspect
+### Step 1 — Home
 
-Open **1 Inspect** and review the detected CPU, caches, memory, GPU, storage, and
-recommended affinity. Select **Continue to Apply** when a recommendation exists.
+**Home** reads your real settings and shows each one as **ON**, **OFF** or
+**READY**, with the day it was last on. **Fix** turns one on, **Undo** puts the old
+value back, **Fix all** does every one that is off. If something resets a setting
+later, its tile turns red and the taskbar button flashes.
 
-### Step 2 — Apply
+### Step 2 — Start with the CPU cores setting
 
-In **2 Apply**:
+In **Options → Game folder** and **Options → CPU cores**:
 
 1. Confirm the detected BDO install, or browse to `BlackDesertLauncher.exe`.
 2. Enable the Steam option only for a Steam installation.
 3. Keep the recommended mask unless you intentionally want to test an alternate.
 4. Choose **Launch Now with Affinity** or **Create Optimized Shortcut**.
-5. Start BDO and wait for the status to change from **PENDING** to **VERIFIED**.
+5. Start BDO. The CPU cores tile turns **ON** once the running game has the mask.
 
 > [!NOTE]
 > The app may show a UAC prompt because the BDO launcher itself requires
-> elevation. Verification is read-only and runs once per second.
+> elevation. Verification is read-only.
 
 ### Step 3 — Restore the normal launch
 
@@ -167,7 +232,7 @@ Affinity is applied only to that launch chain. To restore the default:
 
 ## 🟩 NVIDIA driver profile (optional)
 
-On Windows machines with an NVIDIA GPU, **2 Apply** shows an extra section that
+On Windows machines with an NVIDIA GPU, **Options** shows an extra section that
 applies the performance guide's driver-profile recommendations to the game's
 own "Black Desert" profile:
 
@@ -191,7 +256,7 @@ own "Black Desert" profile:
   profile snapshot saved before apply, including settings that previously
   inherited a global value rather than carrying an explicit override.
 - Profile Inspector requires administrator rights, so the section offers the
-  same **Restart as administrator** flow the Benchmark tab uses.
+  same **Restart as admin** button the FPS test uses.
 
 > [!TIP]
 > **AMD users:** the equivalent tweaks (Radeon Enhanced Sync on, Wait for
@@ -202,7 +267,7 @@ own "Black Desert" profile:
 
 ## 📝 Game config files (optional)
 
-**2 Apply** also offers the guide's config-file edits. Six settings are written,
+**Options → Game graphics** also offers the guide's config-file edits. Five settings are written,
 in `Documents\Black Desert\GameOption.txt` and in every UserCache
 `gamevariable.xml`:
 
@@ -213,7 +278,6 @@ in `Documents\Black Desert\GameOption.txt` and in every UserCache
 | `autoOptimization` | off | The guide says Auto Frame Optimization cancels out the settings below it. |
 | `sleepModeEnable` | off | Low power mode — the guide calls this one a big deal. |
 | `useNearestEffectOnly` | on | Culls distant particle effects. |
-| `useFarPlayerOptimization` | off | Character optimization, which the guide does not use. |
 
 The XML files use `true`/`false` where the text file uses `1`/`0`; each is
 written in its own format. The same list is shown in the app before you apply.
@@ -246,24 +310,27 @@ system reach a similar temperature before each pass.
 ### Capture the baseline
 
 1. Close any optimized BDO launch.
-2. In **3 Measure**, select **Baseline / normal launch**.
+2. In **FPS test**, select **Without**.
 3. Launch BDO normally.
-4. Wait for **Full CPU affinity detected**. The baseline capture remains disabled
-   while a restricted mask is detected.
-5. Enter the test scene, select **Start baseline capture**, and perform the route.
-6. Select **Stop**, or exit the game to end and save the run.
+4. Wait for **Game is ready**. Recording stays disabled while a restricted mask is
+   detected.
+5. Enter the test scene, select **Record**, and perform the route.
+6. Select **Stop and save**, or exit the game to end and save the run.
 
 ### Capture the optimized run
 
 1. Close BDO completely.
-2. Launch it from **2 Apply** or the optimized shortcut.
-3. In **3 Measure**, select **Optimized / affinity launch**.
-4. Wait for **Verified running mask**. Unverified or mismatched runs cannot start.
+2. Launch it with **Play** on Home, or from the optimized shortcut.
+3. In **FPS test**, select **With**.
+4. Wait for **Game is ready**. Unverified or mismatched runs cannot start.
 5. Repeat the same route and duration, then stop or exit.
 
 ### Compare
 
-Select exactly one **Baseline** and one optimized session. The comparison always
+The top of **FPS test** compares the newest run of each kind. Changes under 6% count
+as **No clear difference**, and runs more than a day apart are not compared.
+
+For other pairs, open **All runs** and select exactly one **Baseline** and one optimized session. The comparison always
 uses Baseline as A and Optimized as B, so the displayed delta is `B − A`.
 
 > [!TIP]
@@ -309,7 +376,7 @@ Each completed run is saved locally as one JSON file containing:
 
 Metrics are recalculated from the raw frame times when loaded, so formula fixes
 can improve existing sessions. The per-user session directory is shown at the
-bottom of **3 Measure** and is resolved with the operating system's standard
+bottom of **FPS test** and is resolved with the operating system's standard
 application-data location. Runs are newest-first and can be deleted from the
 session table.
 
@@ -351,7 +418,7 @@ the checked-in `vendor/presentmon/PresentMon.exe` is also accepted.
 <summary><b>Benchmarking requires administrator rights</b></summary>
 <br>
 
-Use **Restart as administrator** in **3 Measure** and accept the UAC prompt.
+Use **Restart as admin** in **FPS test** and accept the UAC prompt.
 Hardware inspection does not require elevation.
 
 </details>
@@ -370,7 +437,7 @@ in the benchmark section if this PC has an unusual CPU layout.
 <summary><b>Optimized capture stays pending or reports a mismatch</b></summary>
 <br>
 
-Close BDO completely, confirm the selected mask, and relaunch from **2 Apply** or
+Close BDO completely, confirm the selected mask, and relaunch with **Play** on Home or
 the optimized shortcut. Do not switch to a normal launcher between verification
 and capture.
 

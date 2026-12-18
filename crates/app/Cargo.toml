@@ -48,6 +48,9 @@ directories = "6.0.0"
 # the tree via bdo-bench's session files).
 serde_json = "1.0.151"
 
+# Showing when a setting changed in the player's own time zone.
+time = { version = "0.3.54", features = ["local-offset", "parsing"] }
+
 # Decoding the embedded window/taskbar icon (the crate is already in the tree).
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
@@ -58,6 +61,7 @@ version = "0.62.2"
 features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

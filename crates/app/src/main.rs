@@ -14,10 +14,14 @@ mod app;
 mod benchmark;
 mod capture;
 mod detect;
-mod enhance;
+#[cfg(windows)]
+mod driver;
 mod format;
 mod gameconfig;
 mod hardware;
+mod home;
+#[cfg(windows)]
+mod nvprofile;
 mod optimize;
 mod overlay;
 mod presentmon;
@@ -27,6 +31,7 @@ mod presentmon;
 mod privdir;
 #[cfg(windows)]
 mod relaunch;
+mod status;
 mod theme;
 #[cfg(windows)]
 mod update;

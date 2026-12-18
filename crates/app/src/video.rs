@@ -12,6 +12,10 @@
 //! * A silent import reports nothing (no exit code, no output), so every apply
 //!   is verified afterwards with `-exportCustomized`: the exported .nip must
 //!   contain the expected id/value pairs inside the Black Desert profile.
+//! * Undo's pre-apply snapshot is parsed into [`ProfileSnapshot`] and rendered
+//!   back out by [`profile_nip_xml`]. The saved file is user-writable and the
+//!   importer holds the administrator token, so none of that file's own bytes
+//!   are ever handed to it.
 //!
 //! Setting ids and values were verified against Profile Inspector v3.0.2.1's
 //! `CustomSettingNames.xml` and cross-checked against a real machine configured
@@ -210,98 +214,531 @@ fn profile_backup_path() -> Option<PathBuf> {
 
 const PROFILE_ABSENT: &str = "BDO_OPTIMIZER_PROFILE_ABSENT\n";
 
+/// The executable NVIDIA's predefined "Black Desert" profile is bound to.
+const DEFAULT_EXECUTABLE: &str = "blackdesert64.exe";
+
+/// The only `.nip` value type this app models; see [`parse_settings`].
+const VALUE_TYPE_DWORD: &str = "Dword";
+
+/// Ceilings on a saved snapshot, in bytes and in elements.
+///
+/// The file sits at a predictable path under roaming AppData that any same-user
+/// process can overwrite, so its size and shape are chosen by whoever wrote it
+/// last, not by us. One profile is a few kilobytes; these bounds stop a planted
+/// file from being read into memory whole or walked element by element for as
+/// long as somebody feels like making it.
+const MAX_SNAPSHOT_BYTES: u64 = 1 << 20;
+const MAX_ELEMENTS: usize = 1024;
+const MAX_EXECUTABLE_NAME: usize = 64;
+
+/// A "Black Desert" profile reduced to the values this app is willing to write.
+///
+/// Every byte of import payload is rendered from one of these by
+/// [`profile_nip_xml`] — never copied out of the document it was parsed from.
+/// That is the whole point of the type. The snapshot lives at a predictable
+/// path under roaming AppData, so an unprivileged same-user process can replace
+/// it at will, while the importer that consumes the payload holds the
+/// administrator token. No structural check on somebody else's bytes can make
+/// those bytes safe to hand over; re-serialising from a validated model means
+/// none of them are handed over at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProfileSnapshot {
+    /// Bare executable file names bound to the profile, in document order.
+    ///
+    /// An empty list stays empty — see [`profile_nip_xml`].
+    executables: Vec<String>,
+    /// `(setting id, value)` pairs, in document order.
+    ///
+    /// Ids are deliberately **not** filtered against [`default_settings`]. The
+    /// restore is a replace-import, which resets the profile before applying
+    /// this list, so an id dropped here comes back inherited: a G-Sync or
+    /// texture-filtering entry the user set by hand in the NVIDIA control panel
+    /// would be silently undone by a button that promises the opposite. What is
+    /// checked is each pair's *shape*, not its membership of a list we happen to
+    /// know — knowing the id was never what made the payload safe.
+    settings: Vec<(u32, u32)>,
+}
+
 enum ProfileBackup {
     Absent,
-    Xml(String),
+    Snapshot(ProfileSnapshot),
 }
 
 impl ProfileBackup {
-    fn stored(&self) -> &str {
+    /// The bytes saved for a later undo.
+    fn stored(&self) -> String {
         match self {
-            Self::Absent => PROFILE_ABSENT,
-            Self::Xml(xml) => xml,
+            Self::Absent => PROFILE_ABSENT.to_string(),
+            Self::Snapshot(profile) => profile_nip_xml(profile),
         }
     }
 
+    /// The payload handed to the elevated importer, rendered by this app's own
+    /// writer in both arms.
     fn payload(&self) -> String {
         match self {
             Self::Absent => nip_xml(&[]),
-            Self::Xml(xml) => xml.clone(),
+            Self::Snapshot(profile) => profile_nip_xml(profile),
         }
     }
 }
 
-fn black_desert_profile_block(xml: &str) -> Option<&str> {
-    let mut rest = xml;
-    while let Some(start) = rest.find("<Profile>") {
-        rest = &rest[start..];
-        let end = rest.find("</Profile>")? + "</Profile>".len();
-        let block = &rest[..end];
-        let compact: String = block.chars().filter(|c| !c.is_whitespace()).collect();
-        let name: String = format!("<ProfileName>{PROFILE_NAME}</ProfileName>")
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        if compact.contains(&name) {
-            return Some(block);
+/// What the saved undo record turned out to be.
+enum RestoreRecord {
+    /// Nothing was saved: the id list is the only evidence of an earlier apply.
+    Missing,
+    /// A snapshot parsed in full, which this app can therefore re-emit itself.
+    Trusted(ProfileBackup),
+    /// A snapshot that exists but did not survive validation, and why.
+    ///
+    /// Never turned into an error the caller propagates. The file sits where any
+    /// same-user process can write it, and only a *successful* restore clears
+    /// it, so treating it as fatal would let one planted file fail every restore
+    /// and — through `has_restore_record` — block every apply after it, for
+    /// good. The caller restores from the id list instead and says so.
+    Untrusted(String),
+}
+
+// ---------------------------------------------------------------------------
+// A small, hand-rolled markup scanner.
+//
+// The `.nip` documents this module reads have one fixed shape from one
+// serializer, so they do not need a general XML parser — and adding a crate to
+// read a file a same-user process can overwrite would only widen what runs
+// behind the administrator token this step holds. What the scan does have to be
+// is *structural*: the checks below used to match the literal string
+// `<Profile>`, which both `<Profile >` and `<ns:Profile>` slip straight past
+// while a real importer reads them as ordinary profile elements.
+// ---------------------------------------------------------------------------
+
+/// An element start tag located in a document.
+struct StartTag {
+    /// Byte offset of the opening `<`.
+    start: usize,
+    /// Byte offset just past the closing `>`.
+    end: usize,
+    /// `<Name … />`: no children, no end tag.
+    empty: bool,
+}
+
+/// One child element of the element being walked.
+struct Child<'a> {
+    name: &'a str,
+    /// The raw content between the tags — `""` for `<Name />`.
+    text: &'a str,
+}
+
+/// The local name of `qualified`, dropping any namespace prefix.
+fn local_name(qualified: &str) -> &str {
+    qualified.rsplit(':').next().unwrap_or(qualified)
+}
+
+/// The offset of the `>` closing the tag that opens at `open`.
+///
+/// Quoted attribute values are skipped, so a `>` inside one cannot end the tag
+/// early and leave the remainder of it to be read as character data.
+fn tag_end(xml: &str, open: usize) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (offset, ch) in xml[open..].char_indices().skip(1) {
+        match (quote, ch) {
+            (Some(opened), ch) if ch == opened => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '>') => return Some(open + offset),
+            (None, _) => {}
         }
-        rest = &rest[end..];
     }
     None
 }
 
-fn backup_from_export(exported_xml: &str) -> ProfileBackup {
-    match black_desert_profile_block(exported_xml) {
-        Some(block) => ProfileBackup::Xml(format!(
-            "<?xml version=\"1.0\" encoding=\"utf-16\"?>\r\n<ArrayOfProfile>\r\n{block}\r\n</ArrayOfProfile>\r\n"
-        )),
-        None => ProfileBackup::Absent,
+/// The element name in a tag body (the text between `<` and `>`), or `None`
+/// when the body is not an element start tag.
+fn start_tag_name(inner: &str) -> Option<&str> {
+    // `<?…?>` declarations, `<!…>` comments/DOCTYPEs/CDATA and `</…>` end tags
+    // are not start tags.
+    if inner.starts_with(['?', '!', '/']) {
+        return None;
     }
+    let name = inner
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .next()
+        .unwrap_or("");
+    (!name.is_empty()).then_some(name)
 }
 
-fn profile_backup_matches(backup: &ProfileBackup, exported_xml: &str) -> bool {
-    let compact = |block: &str| {
-        block
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-    };
-    match backup {
-        ProfileBackup::Absent => default_settings()
-            .into_iter()
-            .all(|(id, _)| profile_setting_value(exported_xml, id).is_none()),
-        ProfileBackup::Xml(expected) => {
-            let Some(expected) = black_desert_profile_block(expected) else {
-                return false;
-            };
-            black_desert_profile_block(exported_xml)
-                .is_some_and(|actual| compact(actual) == compact(expected))
+/// The next start tag for `name` at or after `from`, matched on local name so a
+/// namespace prefix does not hide it.
+fn find_start_tag(xml: &str, name: &str, from: usize) -> Option<StartTag> {
+    let mut at = from;
+    while at < xml.len() {
+        let open = at + xml[at..].find('<')?;
+        let close = tag_end(xml, open)?;
+        let inner = &xml[open + 1..close];
+        if start_tag_name(inner).is_some_and(|found| local_name(found) == name) {
+            return Some(StartTag {
+                start: open,
+                end: close + 1,
+                empty: inner.ends_with('/'),
+            });
+        }
+        at = close + 1;
+    }
+    None
+}
+
+/// The span of the `</name>` closing an element whose content starts at `from`,
+/// as `(offset of the `<`, offset just past the `>`)`.
+///
+/// Nested elements of the same name are matched off, so the tag returned really
+/// is the one that closes this element.
+fn find_end_tag(xml: &str, name: &str, from: usize) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut at = from;
+    while at < xml.len() {
+        let open = at + xml[at..].find('<')?;
+        let close = tag_end(xml, open)?;
+        let inner = &xml[open + 1..close];
+        if let Some(closing) = inner.strip_prefix('/') {
+            if local_name(closing.trim()) == name {
+                if depth == 0 {
+                    return Some((open, close + 1));
+                }
+                depth -= 1;
+            }
+        } else if !inner.ends_with('/')
+            && start_tag_name(inner).is_some_and(|found| local_name(found) == name)
+        {
+            depth += 1;
+        }
+        at = close + 1;
+    }
+    None
+}
+
+/// How many profile elements the document declares, however they are written.
+fn profile_element_count(xml: &str) -> usize {
+    let mut count = 0;
+    let mut at = 0;
+    while let Some(tag) = find_start_tag(xml, "Profile", at) {
+        count += 1;
+        at = tag.end;
+    }
+    count
+}
+
+/// The text of the first `<name>` element inside `content`.
+fn element_text<'a>(content: &'a str, name: &str) -> Option<&'a str> {
+    let tag = find_start_tag(content, name, 0)?;
+    if tag.empty {
+        return Some("");
+    }
+    let (end_start, _) = find_end_tag(content, name, tag.end)?;
+    Some(&content[tag.end..end_start])
+}
+
+/// Split an element's content into its child elements.
+///
+/// `None` when the content holds anything this parser will not vouch for: a
+/// comment, a CDATA section, a processing instruction, a namespace-prefixed
+/// name, stray character data, or a tag that never closes. Refusing to guess is
+/// the point — an input that cannot be described exactly is one this module
+/// declines to re-emit, not one it re-emits approximately.
+fn child_elements(content: &str) -> Option<Vec<Child<'_>>> {
+    let mut children = Vec::new();
+    let mut at = 0;
+    loop {
+        let Some(open_at) = content[at..].find('<') else {
+            return content[at..].trim().is_empty().then_some(children);
+        };
+        if !content[at..at + open_at].trim().is_empty() {
+            return None;
+        }
+        let open = at + open_at;
+        let close = tag_end(content, open)?;
+        let inner = &content[open + 1..close];
+        let name = start_tag_name(inner)?;
+        if name.contains(':') {
+            return None;
+        }
+        if inner.ends_with('/') {
+            children.push(Child { name, text: "" });
+            at = close + 1;
+        } else {
+            let (end_start, end) = find_end_tag(content, name, close + 1)?;
+            children.push(Child {
+                name,
+                text: &content[close + 1..end_start],
+            });
+            at = end;
+        }
+        if children.len() > MAX_ELEMENTS {
+            return None;
         }
     }
 }
 
-fn read_profile_backup() -> Result<Option<ProfileBackup>, String> {
-    let path = profile_backup_path()
-        .ok_or_else(|| "the app data folder could not be located".to_string())?;
+/// A leaf element's text, or `None` if it turned out to have children.
+fn leaf_text<'a>(child: &Child<'a>) -> Option<&'a str> {
+    (!child.text.contains('<')).then_some(child.text)
+}
+
+/// Parse a `.nip` numeric literal — decimal, or `0x`-prefixed hex — into the
+/// `u32` the driver database stores.
+///
+/// Shape and range in one step: what comes back is a number this module
+/// re-prints itself, so whatever notation the file used, none of its characters
+/// travel any further.
+fn parse_nip_u32(text: &str) -> Option<u32> {
+    let text = text.trim();
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => {
+            let sane =
+                !hex.is_empty() && hex.len() <= 8 && hex.chars().all(|c| c.is_ascii_hexdigit());
+            sane.then(|| u32::from_str_radix(hex, 16).ok())?
+        }
+        None => {
+            let sane =
+                !text.is_empty() && text.len() <= 10 && text.chars().all(|c| c.is_ascii_digit());
+            sane.then(|| text.parse().ok())?
+        }
+    }
+}
+
+/// Is `name` a bare executable file name this app is willing to write back?
+///
+/// Shape only. The list comes from the driver's own predefined profile, so an
+/// allow-list of names would drop bindings a real export carries — and the two
+/// properties that actually matter are checkable: the name cannot escape its own
+/// element (nothing in it can be read as markup) and cannot name a path.
+fn is_bare_executable_name(name: &str) -> bool {
+    const FORBIDDEN: [char; 11] = ['<', '>', '&', '"', '\'', '/', '\\', ':', '|', '?', '*'];
+    !name.is_empty()
+        && name.len() <= MAX_EXECUTABLE_NAME
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| (c.is_ascii_graphic() || c == ' ') && !FORBIDDEN.contains(&c))
+}
+
+/// Parse the `<Executeables>` content into bare file names.
+fn parse_executables(content: &str) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for child in child_elements(content)? {
+        if child.name != "string" {
+            return None;
+        }
+        let name = leaf_text(&child)?.trim();
+        if !is_bare_executable_name(name) {
+            return None;
+        }
+        names.push(name.to_string());
+    }
+    Some(names)
+}
+
+/// Parse the `<Settings>` content into `(id, value)` pairs.
+fn parse_settings(content: &str) -> Option<Vec<(u32, u32)>> {
+    let mut settings: Vec<(u32, u32)> = Vec::new();
+    for child in child_elements(content)? {
+        if child.name != "ProfileSetting" {
+            return None;
+        }
+        let (mut id, mut value, mut kind) = (None, None, None);
+        for field in child_elements(child.text)? {
+            match field.name {
+                // Informational only: the importer keys off the id, so the name
+                // is dropped here and re-emitted empty rather than carried
+                // through as text somebody else chose.
+                "SettingNameInfo" => {
+                    leaf_text(&field)?;
+                }
+                "SettingID" if id.is_none() => id = Some(parse_nip_u32(leaf_text(&field)?)?),
+                "SettingValue" if value.is_none() => {
+                    value = Some(parse_nip_u32(leaf_text(&field)?)?)
+                }
+                "ValueType" if kind.is_none() => kind = Some(leaf_text(&field)?.trim()),
+                _ => return None,
+            }
+        }
+        // Only `Dword` settings are modelled. They are the only kind whose value
+        // is an integer, and therefore the only kind this app can re-print
+        // exactly; a value type it cannot re-print means the snapshot is not
+        // fully described here, and a partial description must never be
+        // replace-imported — the missing part would come back inherited.
+        if kind != Some(VALUE_TYPE_DWORD) {
+            return None;
+        }
+        let (id, value) = (id?, value?);
+        // A repeated id has no single pre-apply value, so there is nothing
+        // honest to restore it to.
+        if settings.iter().any(|(seen, _)| *seen == id) {
+            return None;
+        }
+        settings.push((id, value));
+    }
+    Some(settings)
+}
+
+/// Parse one `<Profile>…</Profile>` element into the model.
+fn parse_profile_block(block: &str) -> Option<ProfileSnapshot> {
+    let tag = find_start_tag(block, "Profile", 0)?;
+    let (end_start, end) = find_end_tag(block, "Profile", tag.end)?;
+    if tag.start != 0 || tag.empty || end != block.len() {
+        return None;
+    }
+    let (mut named, mut executables, mut settings) = (false, None, None);
+    for child in child_elements(&block[tag.end..end_start])? {
+        match child.name {
+            "ProfileName" if !named => {
+                if leaf_text(&child)?.trim() != PROFILE_NAME {
+                    return None;
+                }
+                named = true;
+            }
+            "Executeables" if executables.is_none() => {
+                executables = Some(parse_executables(child.text)?);
+            }
+            "Settings" if settings.is_none() => {
+                settings = Some(parse_settings(child.text)?);
+            }
+            // Every real export ends with this element, empty. It carries nothing
+            // to lose, so only a filled one makes the profile unmodellable.
+            "ExecutableFindFiles" if child.text.trim().is_empty() => {}
+            // An element this parser does not know — or a second copy of one it
+            // does — is not something it can promise to re-emit faithfully.
+            _ => return None,
+        }
+    }
+    named.then(|| ProfileSnapshot {
+        executables: executables.unwrap_or_default(),
+        settings: settings.unwrap_or_default(),
+    })
+}
+
+/// The `<Profile>` element whose `<ProfileName>` names the game's profile.
+fn black_desert_profile_block(xml: &str) -> Option<&str> {
+    let mut at = 0;
+    while let Some(tag) = find_start_tag(xml, "Profile", at) {
+        at = tag.end;
+        if tag.empty {
+            continue;
+        }
+        let (end_start, end) = find_end_tag(xml, "Profile", tag.end)?;
+        at = end;
+        if element_text(&xml[tag.end..end_start], "ProfileName")
+            .is_some_and(|name| name.trim() == PROFILE_NAME)
+        {
+            return Some(&xml[tag.start..end]);
+        }
+    }
+    None
+}
+
+/// Parse a whole saved snapshot document.
+fn parse_snapshot_document(text: &str) -> Option<ProfileSnapshot> {
+    // Exactly one profile in the document, counted structurally. The literal
+    // `text.contains("<Profile>")` this replaced saw neither `<Profile >` nor
+    // `<ns:Profile>`, so a second profile written either way rode along into a
+    // replace-import unnoticed.
+    if profile_element_count(text) != 1 {
+        return None;
+    }
+    parse_profile_block(black_desert_profile_block(text)?)
+}
+
+/// Build the pre-apply snapshot from a driver export.
+///
+/// `None` means the game's profile is there but could not be described by the
+/// model — the caller saves no snapshot at all and falls back to the id-list
+/// record, which is the same undo path a fresh install takes. Saving a snapshot
+/// that only half describes the profile would be worse than saving none: a
+/// replace-import of it resets everything it left out.
+fn backup_from_export(exported_xml: &str) -> Option<ProfileBackup> {
+    match black_desert_profile_block(exported_xml) {
+        Some(block) => parse_profile_block(block).map(ProfileBackup::Snapshot),
+        None => Some(ProfileBackup::Absent),
+    }
+}
+
+/// Do two snapshots describe the same profile?
+///
+/// Order-insensitive, and executable names compare case-insensitively: the
+/// driver re-exports what it stored, not the document it was handed, and this
+/// runs *after* the import — reporting a mismatch on a reordered list would call
+/// a restore that worked a failure.
+fn snapshots_agree(one: &ProfileSnapshot, other: &ProfileSnapshot) -> bool {
+    let key = |profile: &ProfileSnapshot| {
+        let mut executables: Vec<String> = profile
+            .executables
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        executables.sort();
+        let mut settings = profile.settings.clone();
+        settings.sort_unstable();
+        (executables, settings)
+    };
+    key(one) == key(other)
+}
+
+fn profile_backup_matches(backup: &ProfileBackup, exported_xml: &str) -> bool {
+    match backup {
+        ProfileBackup::Absent => default_settings()
+            .into_iter()
+            .all(|(id, _)| profile_setting_value(exported_xml, id).is_none()),
+        ProfileBackup::Snapshot(expected) => black_desert_profile_block(exported_xml)
+            .and_then(parse_profile_block)
+            .is_some_and(|actual| snapshots_agree(&actual, expected)),
+    }
+}
+
+/// Read the saved snapshot, saying plainly when it cannot be trusted.
+///
+/// Nothing here returns `Err`: every way this can go wrong is a way a same-user
+/// process can arrange on purpose, and a failure the caller propagates would
+/// leave the file in place to arrange it again on the next run.
+fn read_restore_record() -> RestoreRecord {
+    let Some(path) = profile_backup_path() else {
+        return RestoreRecord::Missing;
+    };
+    let untrusted = |why: String| RestoreRecord::Untrusted(format!("{}: {why}", path.display()));
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.len() > MAX_SNAPSHOT_BYTES => {
+            return untrusted("larger than a profile snapshot can be".to_string())
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return RestoreRecord::Missing
+        }
+        Err(error) => return untrusted(error.to_string()),
+    }
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return RestoreRecord::Missing
+        }
+        Err(error) => return untrusted(error.to_string()),
     };
     if text == PROFILE_ABSENT {
-        return Ok(Some(ProfileBackup::Absent));
+        return RestoreRecord::Trusted(ProfileBackup::Absent);
     }
-    let Some(block) = black_desert_profile_block(&text) else {
-        return Err(format!(
-            "{} is not a Black Desert profile backup",
-            path.display()
-        ));
-    };
-    let without = text.replacen(block, "", 1);
-    if without.contains("<Profile>") {
-        return Err(format!("{} contains more than one profile", path.display()));
+    match parse_snapshot_document(&text) {
+        Some(profile) => RestoreRecord::Trusted(ProfileBackup::Snapshot(profile)),
+        None => untrusted("not a Black Desert profile snapshot this app can re-create".to_string()),
     }
-    Ok(Some(ProfileBackup::Xml(text)))
+}
+
+/// Throw away a snapshot that did not survive validation.
+///
+/// It is never going to be imported, so leaving it there only keeps
+/// [`has_restore_record`] true — and that blocks every future apply, whether or
+/// not the restore running alongside this call succeeds. [`record_applied`]
+/// writes this file itself and checks it reads back before relying on it, so the
+/// only way to arrive here is a file somebody else put at the path.
+fn discard_untrusted_record() {
+    if let Some(path) = profile_backup_path() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 pub fn has_restore_record() -> bool {
@@ -313,9 +750,9 @@ pub fn has_restore_record() -> bool {
 
 /// Record each setting's pre-apply value so undo restores the user's state.
 ///
-/// A pending snapshot must be restored before another apply. That keeps a
-/// cleanup failure from turning an old snapshot into the undo point for a new
-/// cycle after the user has changed the profile themselves.
+/// An existing record is kept while the profile still carries values from that
+/// apply, and set aside once it carries none — so an old snapshot never becomes
+/// the undo point for a profile that has been reset since.
 ///
 /// Returns an error the caller can report: silently failing to record makes a
 /// change the UI calls reversible into one that is not.
@@ -327,21 +764,42 @@ pub fn record_applied(settings: &[(u32, u32)], exported_xml: &str) -> Result<(),
             .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
     }
     if has_restore_record() {
-        return Err(
-            "restore the previous NVIDIA profile before applying another driver change".to_string(),
-        );
+        // Values this app wrote are still in the profile: the older record is
+        // the one that says what was there before them, so it stays.
+        if settings
+            .iter()
+            .any(|(id, value)| profile_setting_value(exported_xml, *id) == Some(*value))
+        {
+            return Ok(());
+        }
+        // Something else reset the profile since — a driver update does — so the
+        // old record describes a state that is gone. Keep it aside, not in use.
+        for old in [applied_record_path(), profile_backup_path()]
+            .into_iter()
+            .flatten()
+            .filter(|old| old.exists())
+        {
+            let mut aside = old.clone().into_os_string();
+            aside.push(".previous");
+            std::fs::rename(&old, PathBuf::from(aside))
+                .map_err(|e| format!("could not set {} aside: {e}", old.display()))?;
+        }
     }
     let backup_path = profile_backup_path()
         .ok_or_else(|| "the app data folder could not be located".to_string())?;
-    let backup = backup_from_export(exported_xml);
-    crate::gameconfig::write_new_only(&backup_path, backup.stored().as_bytes())
-        .map_err(|e| format!("could not save {}: {e}", backup_path.display()))?;
-    read_profile_backup()?.ok_or_else(|| {
-        format!(
-            "{} disappeared before it could be verified",
-            backup_path.display()
-        )
-    })?;
+    if let Some(backup) = backup_from_export(exported_xml) {
+        crate::gameconfig::write_new_only(&backup_path, backup.stored().as_bytes())
+            .map_err(|e| format!("could not save {}: {e}", backup_path.display()))?;
+        // Read the snapshot back before relying on it — but deliberately *not*
+        // as an equality gate. A snapshot that does not come back is dropped and
+        // the apply carries on from the id-list record below, exactly as it does
+        // on a machine that never had one. Failing the apply instead would leave
+        // the file behind, and `has_restore_record` would then block every later
+        // apply too: one bad snapshot would wedge the feature for good.
+        if !matches!(read_restore_record(), RestoreRecord::Trusted(_)) {
+            discard_untrusted_record();
+        }
+    }
     let mut originals = recorded_applied();
     for (id, value) in original_settings(exported_xml, settings) {
         if !originals.iter().any(|(recorded, _)| *recorded == id) {
@@ -421,23 +879,48 @@ pub fn clear_applied_record() -> Result<(), String> {
 /// Mirrors the element order Profile Inspector's own exporter produces, since
 /// its importer deserializes with the same fixed-order XML serializer.
 pub fn nip_xml(settings: &[(u32, u32)]) -> String {
+    profile_nip_xml(&ProfileSnapshot {
+        executables: vec![DEFAULT_EXECUTABLE.to_string()],
+        settings: settings.to_vec(),
+    })
+}
+
+/// Render the `.nip` XML for a validated [`ProfileSnapshot`].
+///
+/// Every field is re-printed from the model: ids and values as decimal numbers,
+/// executables as names that passed [`is_bare_executable_name`], the profile
+/// name from a constant. There is no path by which a byte of the document a
+/// snapshot was parsed from reaches the output.
+fn profile_nip_xml(profile: &ProfileSnapshot) -> String {
     let mut xml = format!(
         "<?xml version=\"1.0\" encoding=\"utf-16\"?>\r\n\
          <ArrayOfProfile>\r\n\
          \x20 <Profile>\r\n\
-         \x20   <ProfileName>{PROFILE_NAME}</ProfileName>\r\n\
-         \x20   <Executeables>\r\n\
-         \x20     <string>blackdesert64.exe</string>\r\n\
-         \x20   </Executeables>\r\n\
-         \x20   <Settings>\r\n"
+         \x20   <ProfileName>{PROFILE_NAME}</ProfileName>\r\n"
     );
-    for (id, value) in settings {
+    // An empty list is written `<Executeables />` and read back as an empty
+    // list, which is how the driver's own exporter writes one. Substituting a
+    // default name here — the obvious-looking alternative — would make a profile
+    // that binds no executable come back bound to one, so the model would stop
+    // describing the file it came from and every check built on that would
+    // start reporting a mismatch it cannot explain.
+    if profile.executables.is_empty() {
+        xml.push_str("    <Executeables />\r\n");
+    } else {
+        xml.push_str("    <Executeables>\r\n");
+        for executable in &profile.executables {
+            xml.push_str(&format!("      <string>{executable}</string>\r\n"));
+        }
+        xml.push_str("    </Executeables>\r\n");
+    }
+    xml.push_str("    <Settings>\r\n");
+    for (id, value) in &profile.settings {
         xml.push_str(&format!(
             "      <ProfileSetting>\r\n\
              \x20       <SettingNameInfo />\r\n\
              \x20       <SettingID>{id}</SettingID>\r\n\
              \x20       <SettingValue>{value}</SettingValue>\r\n\
-             \x20       <ValueType>Dword</ValueType>\r\n\
+             \x20       <ValueType>{VALUE_TYPE_DWORD}</ValueType>\r\n\
              \x20     </ProfileSetting>\r\n"
         ));
     }
@@ -597,6 +1080,11 @@ pub mod worker {
     /// How long one inspector invocation may take before it is killed.
     const INSPECTOR_TIMEOUT: Duration = Duration::from_secs(90);
 
+    /// Reported when the saved snapshot did not survive validation.
+    const UNTRUSTED_RECORD: &str = "The saved undo snapshot could not be trusted, so it was not \
+                                    imported; the settings this app recorded were restored \
+                                    instead.";
+
     /// Serializes driver jobs so two of our own jobs cannot mistake each other's
     /// `CustomProfiles_*.nip` export for their own.
     ///
@@ -739,9 +1227,25 @@ pub mod worker {
                 })
                 .and_then(|()| run_in(&exe, &run_dir, settings, cancel))
         } else {
-            match super::read_profile_backup()? {
-                Some(backup) => run_restore_in(&exe, &run_dir, &backup, cancel),
-                None => run_in(&exe, &run_dir, settings, cancel),
+            match super::read_restore_record() {
+                super::RestoreRecord::Trusted(backup) => {
+                    run_restore_in(&exe, &run_dir, &backup, cancel)
+                }
+                super::RestoreRecord::Missing => run_in(&exe, &run_dir, settings, cancel),
+                // The snapshot is not imported, but the restore still runs from
+                // the ids this app recorded — so a planted file costs one honest
+                // warning rather than a feature that can never be used again.
+                // The file goes first and unconditionally: only a *verified*
+                // restore clears the records, and this one must not be able to
+                // fail in a way that leaves the block in place.
+                super::RestoreRecord::Untrusted(why) => {
+                    super::discard_untrusted_record();
+                    let note = format!("{UNTRUSTED_RECORD} ({why})");
+                    match run_in(&exe, &run_dir, settings, cancel) {
+                        Ok(report) => Ok(format!("{report} {note}")),
+                        Err(error) => Err(format!("{error} {note}")),
+                    }
+                }
             }
         };
         // Release the pin *before* clearing up. It is opened `FILE_SHARE_READ`
@@ -860,6 +1364,11 @@ pub mod worker {
         // Replace-import resets only the Black Desert profile, then imports its
         // complete pre-apply snapshot. Unlike a merge, that restores settings
         // which were absent and inherited globally instead of pinning defaults.
+        //
+        // The payload is rendered by this app's own writer from the parsed
+        // snapshot — never copied out of the file the snapshot was read from.
+        // That file is user-writable and this importer runs with the
+        // administrator token, so the only bytes it is ever shown are ours.
         import_xml(exe, &backup.payload(), "-replaceImport", cancel)?;
         if cancelled(cancel) {
             return Err("cancelled after the profile was restored".to_string());
@@ -988,6 +1497,40 @@ pub mod worker {
         flag.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Does `name` name a variable the CLR reads at startup to load code chosen
+    /// by whoever set it?
+    ///
+    /// Prefix match, ASCII-case-insensitive because Windows environment
+    /// variable names are. The families, and exactly what each one covers:
+    ///
+    /// * `COR_` — the .NET Framework profiler triple: `COR_ENABLE_PROFILING`,
+    ///   `COR_PROFILER`, `COR_PROFILER_PATH`.
+    /// * `CORECLR_` — CoreCLR's separate profiler triple. `COR_` does *not*
+    ///   match these: it requires an underscore in the fourth position, and
+    ///   `CORECLR_PROFILER` has `E` there. The vendored inspector pins
+    ///   `.NETFramework,Version=v4.8` in its `.exe.config`, so this family is
+    ///   inert today; it costs nothing and survives a future re-vendoring.
+    /// * `COMPlus_` and `DOTNET_` — the runtime's general configuration knobs,
+    ///   including the startup hooks.
+    /// * `APPDOMAIN_MANAGER_` — covers both `_ASM` and `_TYPE`, which name a
+    ///   managed `AppDomainManager` subclass the runtime instantiates before
+    ///   `Main` runs. Same primitive as `COR_PROFILER`, and it matches none of
+    ///   the other prefixes.
+    fn is_clr_loader_var(name: &str) -> bool {
+        const PREFIXES: [&str; 5] = [
+            "COR_",
+            "CORECLR_",
+            "COMPlus_",
+            "DOTNET_",
+            "APPDOMAIN_MANAGER_",
+        ];
+        PREFIXES.iter().any(|prefix| {
+            name.as_bytes()
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+        })
+    }
+
     /// Spawn the inspector without a console window and wait for it to exit,
     /// killing it if `cancel` is raised.
     fn run_inspector_cancellable(
@@ -998,9 +1541,31 @@ pub mod worker {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let mut child = std::process::Command::new(exe)
-            .args(args)
-            .creation_flags(CREATE_NO_WINDOW)
+        let mut command = std::process::Command::new(exe);
+        command.args(args).creation_flags(CREATE_NO_WINDOW);
+        // This step only ever runs elevated, and the environment we hand down is
+        // one a medium-integrity same-user process can set — the app relies on
+        // exactly that inheritance for `BDO_OPTIMIZER_ELEVATION_ORIGIN`. The
+        // inspector is a .NET host, and the CLR loads the assembly these
+        // variables name into its own process at startup, unregistered and
+        // unsigned. Left in place they are a same-user process's route to
+        // running its own code under our administrator token.
+        //
+        // Removing the names rather than calling `env_clear` leaves the child
+        // `SystemRoot` and the rest of a working environment.
+        //
+        // Known cost: a machine-wide APM or EDR agent that attaches through
+        // `COR_PROFILER` will not attach to this one child. An
+        // administrator-set variable and an attacker-set one are
+        // indistinguishable to us here, so that is inseparable from the fix.
+        for (name, _) in std::env::vars_os() {
+            // A name that is not valid UTF-8 cannot be one of these: every knob
+            // the CLR reads is ASCII.
+            if name.to_str().is_some_and(is_clr_loader_var) {
+                command.env_remove(&name);
+            }
+        }
+        let mut child = command
             .spawn()
             .map_err(|e| format!("could not start {}: {e}", exe.display()))?;
 
@@ -1086,6 +1651,51 @@ pub mod worker {
             drop(held);
             let _ = std::fs::remove_dir_all(dir);
         }
+
+        /// Every variable that can make the elevated child load someone else's
+        /// code must be recognised, and ordinary ones must survive. Pure: it
+        /// reads no environment and spawns nothing.
+        ///
+        /// `APPDOMAIN_MANAGER_ASM` / `_TYPE` are the reason this is not just the
+        /// profiler triple — they run managed code at CLR startup and match
+        /// neither `COR_` nor `COMPlus_` nor `DOTNET_`.
+        #[test]
+        fn clr_loader_vars_are_recognised() {
+            for name in [
+                "COR_ENABLE_PROFILING",
+                "COR_PROFILER",
+                "COR_PROFILER_PATH",
+                "cor_profiler_path_64",
+                "CORECLR_ENABLE_PROFILING",
+                "CORECLR_PROFILER",
+                "coreclr_profiler_path",
+                "COMPlus_ETWEnabled",
+                "complus_gcserver",
+                "DOTNET_STARTUP_HOOKS",
+                "dotnet_startup_hooks",
+                "APPDOMAIN_MANAGER_ASM",
+                "APPDOMAIN_MANAGER_TYPE",
+                "appdomain_manager_type",
+            ] {
+                assert!(is_clr_loader_var(name), "must not reach the child: {name}");
+            }
+
+            // What the child still needs, plus near-misses that must not be
+            // swept up with it.
+            for name in [
+                "SystemRoot",
+                "PATH",
+                "TEMP",
+                "BDO_OPTIMIZER_ELEVATION_ORIGIN",
+                "CORPORATE_PROXY",
+                "COR",
+                "COMPlus",
+                "APPDOMAIN_MANAGER",
+                "DOTNETVERSION",
+            ] {
+                assert!(!is_clr_loader_var(name), "must be kept: {name}");
+            }
+        }
     }
 }
 
@@ -1155,16 +1765,234 @@ mod tests {
     #[test]
     fn full_profile_backup_preserves_presence_and_absence() {
         let export = nip_xml(&[(POWER_MANAGEMENT_MODE, 3)]);
-        let present = backup_from_export(&export);
+        let present = backup_from_export(&export).expect("the export must be modelled");
         assert!(profile_backup_matches(&present, &export));
         assert!(!profile_backup_matches(
             &present,
             &nip_xml(&[(POWER_MANAGEMENT_MODE, 5)])
         ));
 
-        let absent = backup_from_export("<ArrayOfProfile />");
+        let absent = backup_from_export("<ArrayOfProfile />").expect("no profile is still a state");
         assert!(profile_backup_matches(&absent, "<ArrayOfProfile />"));
         assert!(!profile_backup_matches(&absent, &export));
+    }
+
+    /// A snapshot must survive the trip through disk unchanged, including the
+    /// setting ids this app has never heard of.
+    ///
+    /// Filtering the snapshot down to [`default_settings`] was the tempting fix
+    /// and is a regression: the restore is a *replace*-import, so an id dropped
+    /// here comes back inherited, silently undoing something the user set by
+    /// hand in the NVIDIA control panel.
+    #[test]
+    fn unknown_setting_ids_round_trip_through_a_snapshot() {
+        let unknown = 123_456_789;
+        assert!(
+            default_value(unknown).is_none(),
+            "pick an id we do not know"
+        );
+        let export = nip_xml(&[(POWER_MANAGEMENT_MODE, 3), (unknown, 7)]);
+
+        let backup = backup_from_export(&export).expect("the export must be modelled");
+        let ProfileBackup::Snapshot(saved) = &backup else {
+            panic!("a profile was exported, so a snapshot must have been taken");
+        };
+        assert!(saved.settings.contains(&(unknown, 7)));
+
+        // Through `stored()` — the bytes that hit disk — and back again.
+        let reread = parse_snapshot_document(&backup.stored()).expect("the snapshot must reread");
+        assert_eq!(&reread, saved);
+        assert!(backup
+            .payload()
+            .contains("<SettingID>123456789</SettingID>"));
+        assert!(profile_backup_matches(&backup, &export));
+    }
+
+    /// A driver export that binds no executable must round-trip as binding no
+    /// executable — and must not stop the next apply.
+    ///
+    /// Substituting a default name when the list is empty made the writer and
+    /// the parser disagree, so a real export failed the check that follows the
+    /// save, aborted the apply, and left the file behind — after which
+    /// `has_restore_record` blocked every apply that came later too.
+    #[test]
+    fn an_empty_executable_list_round_trips_and_does_not_wedge() {
+        for empty in ["<Executeables />", "<Executeables></Executeables>"] {
+            let export = nip_xml(&[(ANSEL_ENABLE, 1)]).replace(
+                "<Executeables>\r\n      <string>blackdesert64.exe</string>\r\n    </Executeables>",
+                empty,
+            );
+            let backup = backup_from_export(&export).expect("an empty list is still a list");
+            let ProfileBackup::Snapshot(saved) = &backup else {
+                panic!("a profile was exported, so a snapshot must have been taken");
+            };
+            assert!(saved.executables.is_empty(), "{empty}: {saved:?}");
+
+            // This is the check `record_applied` runs after saving. It must pass
+            // on the app's own output, or the apply is refused for good.
+            let reread = parse_snapshot_document(&backup.stored())
+                .unwrap_or_else(|| panic!("{empty}: the saved snapshot must reread"));
+            assert_eq!(&reread, saved);
+            assert!(backup.payload().contains("<Executeables />"));
+            assert!(profile_backup_matches(&backup, &export));
+        }
+    }
+
+    /// `<Profile >` and `<ns:Profile>` are ordinary XML that any real importer
+    /// reads as a profile, and the literal `find("<Profile>")` this replaced saw
+    /// neither — so a second profile written either way rode into the elevated
+    /// replace-import beside the one that had been checked.
+    #[test]
+    fn a_profile_start_tag_with_a_space_is_seen() {
+        let ours = nip_xml(&[(ANSEL_ENABLE, 1)]);
+        assert_eq!(profile_element_count(&ours), 1);
+        assert!(parse_snapshot_document(&ours).is_some());
+
+        for smuggled in [
+            "  <Profile >\r\n    <ProfileName>Elsewhere</ProfileName>\r\n  </Profile>\r\n",
+            "  <ns:Profile>\r\n    <ProfileName>Elsewhere</ProfileName>\r\n  </ns:Profile>\r\n",
+            "  <Profile/>\r\n",
+        ] {
+            let two = ours.replace("</ArrayOfProfile>", &format!("{smuggled}</ArrayOfProfile>"));
+            assert_eq!(profile_element_count(&two), 2, "{smuggled}");
+            assert!(
+                parse_snapshot_document(&two).is_none(),
+                "a second profile must not be imported: {smuggled}"
+            );
+        }
+    }
+
+    /// Nothing an attacker puts in the file may reach the importer. Each case
+    /// below is rejected outright; the ones that are merely *odd* rather than
+    /// hostile are re-printed from the model, so their bytes do not survive
+    /// either.
+    #[test]
+    fn a_tampered_snapshot_never_reaches_the_importer() {
+        let good = nip_xml(&[(ANSEL_ENABLE, 1)]);
+        for tampered in [
+            // A value that is not a number at all.
+            good.replace("<SettingValue>1</SettingValue>", "<SettingValue>x</SettingValue>"),
+            // A value that does not fit the dword the driver stores.
+            good.replace(
+                "<SettingValue>1</SettingValue>",
+                "<SettingValue>99999999999</SettingValue>",
+            ),
+            // A type this app cannot re-print, so cannot vouch for.
+            good.replace("<ValueType>Dword</ValueType>", "<ValueType>Binary</ValueType>"),
+            // An executable naming a path rather than a bare file name.
+            good.replace("blackdesert64.exe", "..\\..\\Windows\\System32\\cmd.exe"),
+            // An element the parser does not know, smuggled into the profile.
+            good.replace("<Settings>", "<Unknown>x</Unknown>\r\n    <Settings>"),
+            // Markup hidden where a parser that only string-matches will not
+            // look at it.
+            good.replace(
+                "<SettingNameInfo />",
+                "<SettingNameInfo><evil>x</evil></SettingNameInfo>",
+            ),
+            // A profile that is not the game's.
+            good.replace(PROFILE_NAME, "Some Other Game"),
+            // Two entries for one id: there is no single value to restore to.
+            good.replace(
+                "    </Settings>",
+                "      <ProfileSetting>\r\n        <SettingNameInfo />\r\n        \
+                 <SettingID>276158834</SettingID>\r\n        <SettingValue>0</SettingValue>\r\n     \
+                    <ValueType>Dword</ValueType>\r\n      </ProfileSetting>\r\n    </Settings>",
+            ),
+        ] {
+            assert!(
+                parse_snapshot_document(&tampered).is_none(),
+                "must not be imported: {tampered}"
+            );
+        }
+
+        // A hex literal is well-formed, so it is accepted — and re-printed as
+        // the decimal the writer emits, which is the point: the file's own
+        // characters do not travel.
+        let hex = good.replace(
+            "<SettingValue>1</SettingValue>",
+            "<SettingValue>0x0A</SettingValue>",
+        );
+        let parsed = parse_snapshot_document(&hex).expect("a hex literal is well-formed");
+        assert_eq!(parsed.settings, vec![(ANSEL_ENABLE, 10)]);
+        assert!(profile_nip_xml(&parsed).contains("<SettingValue>10</SettingValue>"));
+
+        // Anything parked *outside* the profile needs no rejecting: the payload
+        // is rendered from the model, so a prolog, a DOCTYPE with an entity, or
+        // a comment carrying a second profile has nothing to attach itself to
+        // and simply is not carried. Rejecting it instead would only hand a
+        // planted file one more way to fail a restore the user asked for.
+        let noisy = good.replace(
+            "<ArrayOfProfile>",
+            "<!DOCTYPE ArrayOfProfile [<!ENTITY x \"y\">]>\r\n\
+             <ArrayOfProfile>\r\n  <!-- <Profile> --><![CDATA[x]]>",
+        );
+        let payload = profile_nip_xml(
+            &parse_snapshot_document(&noisy).expect("junk outside the profile is discarded"),
+        );
+        assert!(!payload.contains("DOCTYPE"), "{payload}");
+        assert!(!payload.contains("ENTITY"), "{payload}");
+        assert!(!payload.contains("<!--"), "{payload}");
+        assert!(!payload.contains("CDATA"), "{payload}");
+    }
+
+    /// The shape Profile Inspector really writes, down to the trailing empty
+    /// element that used to make every customized profile unmodellable.
+    #[test]
+    fn a_real_export_is_saved_as_a_snapshot() {
+        let export = nip_xml(&[(ANSEL_ENABLE, 1)]).replace(
+            "    </Settings>",
+            "    </Settings>\r\n    <ExecutableFindFiles />",
+        );
+        assert!(matches!(
+            backup_from_export(&export),
+            Some(ProfileBackup::Snapshot(_))
+        ));
+        let filled = export.replace(
+            "<ExecutableFindFiles />",
+            "<ExecutableFindFiles><string>x.dll</string></ExecutableFindFiles>",
+        );
+        assert!(backup_from_export(&filled).is_none());
+    }
+
+    /// A file that cannot be modelled is *not* a saved undo record, and must not
+    /// be reported as one — the caller falls back to the recorded ids rather
+    /// than importing what it could not check.
+    #[test]
+    fn an_unmodellable_export_saves_no_snapshot() {
+        let export = nip_xml(&[(ANSEL_ENABLE, 1)]).replace(
+            "<ValueType>Dword</ValueType>",
+            "<ValueType>Binary</ValueType>",
+        );
+        assert!(black_desert_profile_block(&export).is_some());
+        assert!(backup_from_export(&export).is_none());
+    }
+
+    /// The writer's output is the parser's input on every apply, so the two have
+    /// to agree in both directions for every shape the model can hold.
+    #[test]
+    fn every_snapshot_shape_survives_the_writer_and_the_parser() {
+        for profile in [
+            ProfileSnapshot {
+                executables: Vec::new(),
+                settings: Vec::new(),
+            },
+            ProfileSnapshot {
+                executables: vec![DEFAULT_EXECUTABLE.to_string()],
+                settings: Vec::new(),
+            },
+            ProfileSnapshot {
+                executables: vec![
+                    "blackdesert64.exe".to_string(),
+                    "BlackDesert32.exe".to_string(),
+                ],
+                settings: vec![(ANSEL_ENABLE, 1), (4_294_967_295, 4_294_967_295)],
+            },
+        ] {
+            let parsed = parse_snapshot_document(&profile_nip_xml(&profile))
+                .unwrap_or_else(|| panic!("must reread: {profile:?}"));
+            assert_eq!(parsed, profile);
+            assert!(snapshots_agree(&parsed, &profile));
+        }
     }
 
     #[test]

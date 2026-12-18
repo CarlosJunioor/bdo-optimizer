@@ -17,10 +17,8 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use sysinfo::{Pid, ProcessesToUpdate, System};
 
 use crate::error::BenchError;
 
@@ -152,6 +150,13 @@ pub fn classify_presentmon_failure(exit_code: Option<i32>, stderr: &str) -> Benc
 #[derive(Debug, Clone)]
 pub struct CaptureConfig {
     /// Path to the bundled `PresentMon.exe`.
+    ///
+    /// An elevated caller must pass a copy staged in a directory only it can
+    /// write to, rather than the executable sitting in the portable app folder:
+    /// a child's own image directory is searched before System32 for ordinary
+    /// (non-KnownDLL) imports, and PresentMon imports `tdh.dll`. `bdo-optimizer`
+    /// stages that copy in `crates/app/src/presentmon.rs`; [`start_capture`]
+    /// makes the same directory the child's working directory.
     pub presentmon_path: PathBuf,
     /// Target process image name, e.g. `"BlackDesert64.exe"`.
     pub process_name: String,
@@ -184,6 +189,25 @@ pub fn build_presentmon_args(cfg: &CaptureConfig) -> Vec<String> {
     ]
 }
 
+/// The working directory to give the PresentMon child: the directory its own
+/// image sits in.
+///
+/// The caller stages PresentMon into a directory it exclusively created (see
+/// `crates/app/src/presentmon.rs`), so pointing the child's current directory
+/// there keeps *both* places the Windows loader looks before System32 for an
+/// ordinary (non-KnownDLL) import — the image directory and the current
+/// directory — free of anything the app did not put there. Inheriting our own
+/// working directory instead would leave the portable, user-writable app folder
+/// on that search path.
+///
+/// A relative executable path is left alone: Windows resolves a relative
+/// *program* path against the parent's working directory, so moving the child's
+/// would make which executable runs depend on the two agreeing.
+#[cfg(windows)]
+fn child_working_dir(exe: &Path) -> Option<&Path> {
+    exe.parent().filter(|dir| dir.is_absolute())
+}
+
 /// A handle to a running PresentMon capture child process.
 ///
 /// PresentMon is spawned with stdout and stderr piped; a background thread drains
@@ -191,11 +215,14 @@ pub fn build_presentmon_args(cfg: &CaptureConfig) -> Vec<String> {
 /// available after exit for [`classify_presentmon_failure`].
 ///
 /// Dropping the handle does **not** kill PresentMon; call [`CaptureHandle::finish`]
-/// (preferred) or [`CaptureHandle::stop`] to terminate it explicitly, or rely on
+/// to end it explicitly, or rely on
 /// `--terminate_on_proc_exit` when the game quits.
 pub struct CaptureHandle {
     #[cfg(windows)]
     child: std::process::Child,
+    /// The image `child` runs, reused to stop its trace session cleanly.
+    #[cfg(windows)]
+    exe: PathBuf,
     #[cfg(windows)]
     stderr_buf: std::sync::Arc<std::sync::Mutex<String>>,
     #[cfg(windows)]
@@ -228,38 +255,13 @@ impl CaptureHandle {
         }
     }
 
-    /// Stop the capture, terminating the PresentMon process.
-    ///
-    /// Prefer [`CaptureHandle::finish`], which also reports *why* PresentMon ended;
-    /// this remains for callers that only need to force a stop.
-    ///
-    /// # Errors
-    /// Returns [`BenchError::Spawn`] if the kill or wait fails.
-    pub fn stop(mut self) -> Result<(), BenchError> {
-        #[cfg(windows)]
-        {
-            // Best-effort terminate; ignore "already exited".
-            let _ = self.child.kill();
-            self.child
-                .wait()
-                .map_err(|e| BenchError::Spawn(e.to_string()))?;
-            let output_error = self.take_stdout_error();
-            let _ = self.take_stderr();
-            output_error.map_or(Ok(()), |error| Err(BenchError::Spawn(error)))
-        }
-        #[cfg(not(windows))]
-        {
-            Err(BenchError::UnsupportedPlatform)
-        }
-    }
-
     /// Terminate the capture (if still running) and report why it ended.
     ///
     /// This is the counterpart the capture worker uses after its poll loop:
     ///
     /// * If PresentMon is **still running** — i.e. we are deliberately stopping it
-    ///   (user pressed Stop, or the game exited) — it is killed and `Ok(())` is
-    ///   returned; a kill produces a nonzero status that must **not** be treated as
+    ///   (user pressed Stop, or the game exited) — its trace session is ended and `Ok(())` is
+    ///   returned; that can produce a nonzero status that must **not** be treated as
     ///   a PresentMon failure, so the CSV written so far can still be parsed.
     /// * If PresentMon **already exited on its own** with status `0` (the normal
     ///   `--terminate_on_proc_exit` ending), `Ok(())` is returned.
@@ -291,8 +293,15 @@ impl CaptureHandle {
                     }
                 }
                 Ok(None) => {
-                    // Still running — we are stopping it deliberately.
-                    let _ = self.child.kill();
+                    // Still running — we are stopping it deliberately. Ask for
+                    // the trace session to end first: that lets PresentMon write
+                    // out its last rows and exit by itself. Killing it outright
+                    // leaves the system-wide ETW session running, because those
+                    // outlive the process that started them.
+                    self.stop_trace_session();
+                    if !exits_within(&mut self.child, std::time::Duration::from_secs(3)) {
+                        let _ = self.child.kill();
+                    }
                     let _ = self.child.wait();
                     let output_error = self.take_stdout_error();
                     let _ = self.take_stderr();
@@ -307,6 +316,39 @@ impl CaptureHandle {
         }
     }
 
+    /// Run the same verified PresentMon build with `--terminate_existing_session`.
+    /// Best effort: if it cannot run, the caller still kills the capture.
+    #[cfg(windows)]
+    fn stop_trace_session(&self) {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        // Same pin-then-spawn contract as `start_capture`.
+        let Ok(mut locked) = open_locked(&self.exe) else {
+            return;
+        };
+        if !handle_is_supported(&mut locked) {
+            return;
+        }
+        let mut command = Command::new(&self.exe);
+        command
+            .arg("--terminate_existing_session")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(dir) = child_working_dir(&self.exe) {
+            command.current_dir(dir);
+        }
+        if let Ok(mut stopper) = command.spawn() {
+            if !exits_within(&mut stopper, std::time::Duration::from_secs(3)) {
+                let _ = stopper.kill();
+                let _ = stopper.wait();
+            }
+        }
+    }
+
     /// Returns `true` while the PresentMon process is still running.
     pub fn is_running(&mut self) -> bool {
         #[cfg(windows)]
@@ -316,6 +358,21 @@ impl CaptureHandle {
         #[cfg(not(windows))]
         {
             false
+        }
+    }
+}
+
+/// Wait up to `limit` for `child` to exit; `false` if it is still running.
+#[cfg(windows)]
+fn exits_within(child: &mut std::process::Child, limit: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => return false,
         }
     }
 }
@@ -374,13 +431,19 @@ pub fn start_capture(cfg: &CaptureConfig) -> Result<CaptureHandle, BenchError> {
         })?;
 
         let args = build_presentmon_args(cfg);
-        let mut child = match Command::new(&cfg.presentmon_path)
+        let mut command = Command::new(&cfg.presentmon_path);
+        command
             .args(&args)
             .creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
+            .stderr(Stdio::piped());
+        // Give the child the staged directory as its working directory instead
+        // of inheriting ours, which for a portable build is a folder any
+        // same-user process can drop a DLL into.
+        if let Some(dir) = child_working_dir(&cfg.presentmon_path) {
+            command.current_dir(dir);
+        }
+        let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 drop(output_file);
@@ -437,6 +500,7 @@ pub fn start_capture(cfg: &CaptureConfig) -> Result<CaptureHandle, BenchError> {
 
         Ok(CaptureHandle {
             child,
+            exe: cfg.presentmon_path.clone(),
             stderr_buf,
             stderr_reader,
             stdout_writer,
@@ -449,43 +513,11 @@ pub fn start_capture(cfg: &CaptureConfig) -> Result<CaptureHandle, BenchError> {
     }
 }
 
-/// Return the PID of the first running process whose image name matches `name`
-/// (case-insensitive), or `None` if it is not currently running.
-pub fn is_process_running(name: &str) -> Option<Pid> {
-    let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
-    find_pid(&sys, name)
-}
-
-/// Poll until a process named `name` appears, or until `timeout` elapses.
-///
-/// Refreshes the process list every `poll_interval`. Returns the PID as soon as the
-/// process is seen, or `None` if `timeout` passes first. Intended for auto-starting a
-/// capture the moment the game launches.
-pub fn wait_for_process(name: &str, poll_interval: Duration, timeout: Duration) -> Option<Pid> {
-    let mut sys = System::new();
-    let start = Instant::now();
-    loop {
-        sys.refresh_processes(ProcessesToUpdate::All, true);
-        if let Some(pid) = find_pid(&sys, name) {
-            return Some(pid);
-        }
-        if start.elapsed() >= timeout {
-            return None;
-        }
-        std::thread::sleep(poll_interval);
-    }
-}
-
-/// Find a PID by case-insensitive image-name match within an already-refreshed system.
-fn find_pid(sys: &System, name: &str) -> Option<Pid> {
-    let want = name.trim();
-    for (pid, proc_) in sys.processes() {
-        if proc_.name().to_string_lossy().eq_ignore_ascii_case(want) {
-            return Some(*pid);
-        }
-    }
-    None
+/// PID of the first running process whose image name matches `name`
+/// (case-insensitive), or `None` if it is not currently running. Lists names
+/// only; no process is opened.
+pub fn is_process_running(name: &str) -> Option<u32> {
+    bdo_launch::find_process_id(name)
 }
 
 #[cfg(test)]
@@ -549,6 +581,26 @@ mod tests {
             start_capture(&c),
             Err(BenchError::UntrustedPresentMon(_))
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn child_runs_from_the_directory_its_image_was_staged_in() {
+        let dir = std::env::temp_dir().join("bdo-optimizer-presentmon-run-1-2-3");
+        let exe = dir.join("PresentMon.exe");
+        assert_eq!(child_working_dir(&exe), Some(dir.as_path()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn child_working_dir_declines_a_relative_executable() {
+        // Windows resolves a relative program path against *our* working
+        // directory, so it must not be moved out from under the spawn.
+        assert_eq!(
+            child_working_dir(Path::new("vendor/presentmon/PresentMon.exe")),
+            None
+        );
+        assert_eq!(child_working_dir(Path::new("PresentMon.exe")), None);
     }
 
     #[test]
@@ -617,16 +669,6 @@ mod tests {
 
         assert!(create_capture_file(file.path()).is_err());
         assert_eq!(std::fs::read(file.path()).unwrap(), b"sentinel");
-    }
-
-    #[test]
-    fn wait_for_process_times_out() {
-        let got = wait_for_process(
-            "this_process_should_not_exist_zzz.exe",
-            Duration::from_millis(10),
-            Duration::from_millis(30),
-        );
-        assert!(got.is_none());
     }
 
     /// The whole PresentMon pin rests on one Windows behaviour: a handle opened

@@ -211,6 +211,26 @@ impl ProcessAffinity {
     }
 }
 
+/// Whether the user has seen the exact launcher path an action would elevate
+/// and asked for it to go ahead regardless of what its permissions say.
+///
+/// Both elevating surfaces — the run-as-administrator `.lnk` and
+/// `launch_with_affinity` — take one of these. The default is [`Withheld`], so
+/// a caller that says nothing gets the refusal, not the elevation.
+///
+/// [`Withheld`]: ElevationConsent::Withheld
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ElevationConsent {
+    /// Nothing was confirmed. A launcher that a non-administrator could
+    /// replace is refused rather than elevated.
+    #[default]
+    Withheld,
+    /// The user was shown this exact path, told what its permissions mean, and
+    /// chose it anyway. Only the GUI may set this, and only from a control that
+    /// names the path.
+    Given,
+}
+
 /// Options controlling optimized-shortcut creation.
 #[derive(Debug, Clone)]
 pub struct ShortcutOptions {
@@ -223,17 +243,21 @@ pub struct ShortcutOptions {
     /// Full destination path for the `.lnk` file. When `None`, the platform
     /// impl defaults to `<Desktop>/Black Desert Online (Optimized).lnk`.
     pub destination: Option<PathBuf>,
+    /// The link is written flagged run-as-administrator, so it is an elevation
+    /// aimed at `launcher_path`. This is the user's answer to that.
+    pub consent: ElevationConsent,
 }
 
 impl ShortcutOptions {
-    /// Convenience constructor with `steam = false` and the default desktop
-    /// destination.
+    /// Convenience constructor with `steam = false`, the default desktop
+    /// destination, and no elevation consent.
     pub fn new(launcher_path: impl Into<PathBuf>, mask_hex: impl Into<String>) -> Self {
         Self {
             launcher_path: launcher_path.into(),
             mask_hex: mask_hex.into(),
             steam: false,
             destination: None,
+            consent: ElevationConsent::Withheld,
         }
     }
 }

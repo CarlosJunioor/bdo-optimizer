@@ -72,14 +72,14 @@ fn os_to_wide(s: &std::ffi::OsStr) -> Vec<u16> {
 ///
 /// Uses [`std::env::current_exe`] for the path to re-run. See [`RelaunchOutcome`]
 /// for how the three cases (started / user-cancelled / failed) are reported.
-pub fn relaunch_as_admin() -> RelaunchOutcome {
+pub fn relaunch_as_admin(args: &str) -> RelaunchOutcome {
     match std::env::current_exe() {
-        Ok(exe) => relaunch_path_as_admin(&exe),
+        Ok(exe) => relaunch_path_as_admin(&exe, args),
         Err(e) => RelaunchOutcome::Failed(format!("could not resolve current exe: {e}")),
     }
 }
 
-fn relaunch_path_as_admin(exe: &Path) -> RelaunchOutcome {
+fn relaunch_path_as_admin(exe: &Path, args: &str) -> RelaunchOutcome {
     let exe = match validated_relaunch_target(exe) {
         Ok(exe) => exe,
         Err(error) => return RelaunchOutcome::Failed(error),
@@ -119,6 +119,7 @@ fn relaunch_path_as_admin(exe: &Path) -> RelaunchOutcome {
     // which would rewrite an unpaired surrogate to U+FFFD and hand ShellExecuteW
     // a different path than the one we validated.
     let file_w = os_to_wide(exe.as_os_str());
+    let args_w = to_wide(args);
     // Pin the elevated child's working directory to the exe's own folder. With a
     // null lpDirectory it inherits *our* CWD, and the current directory still
     // precedes PATH in the DLL search order — so launching from a writable
@@ -135,7 +136,7 @@ fn relaunch_path_as_admin(exe: &Path) -> RelaunchOutcome {
             None,
             PCWSTR(verb_w.as_ptr()),
             PCWSTR(file_w.as_ptr()),
-            PCWSTR::null(),
+            PCWSTR(args_w.as_ptr()),
             dir_ptr,
             SW_SHOWNORMAL,
         )

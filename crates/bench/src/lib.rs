@@ -35,7 +35,7 @@ pub mod session;
 
 pub use capture::{
     build_presentmon_args, classify_presentmon_failure, is_process_running,
-    is_supported_presentmon, start_capture, wait_for_process, CaptureConfig, CaptureHandle,
+    is_supported_presentmon, start_capture, CaptureConfig, CaptureHandle,
 };
 pub use csv_parse::parse_presentmon_csv;
 pub use error::BenchError;

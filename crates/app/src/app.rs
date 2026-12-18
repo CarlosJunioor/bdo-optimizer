@@ -1,5 +1,5 @@
 //! Application shell: the `App` struct, shared per-tab state, and the
-//! `eframe::App` update loop that dispatches to the three tabs.
+//! `eframe::App` update loop that dispatches to the screens.
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -14,11 +14,12 @@ use crate::detect::{self, DetectResult};
 use crate::overlay::{self, OverlayShared, OverlaySnapshot};
 
 /// Which tab is currently shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
-    Hardware,
-    Optimize,
+    Home,
     Benchmark,
+    History,
+    Options,
 }
 
 /// State for the Optimize tab.
@@ -60,6 +61,19 @@ pub struct OptimizeState {
     /// The only correct yardstick for "unrestricted launch" — see
     /// `bdo_launch::ProcessAffinity`.
     pub system_mask: Option<u64>,
+    /// What the launcher's permissions say about who could replace it, cached
+    /// under the exact path it was read for. Recomputed only when that path
+    /// changes: the probe opens two handles and walks two ACLs, and the Apply
+    /// screen re-polls its status every couple of seconds.
+    #[cfg(windows)]
+    pub launcher_trust: Option<(PathBuf, bdo_launch::LauncherTrust)>,
+    /// Set when the user has read the warning naming that exact launcher and
+    /// asked for the elevating steps — the run-as-administrator shortcut and
+    /// Launch Now — to use it anyway. Cleared whenever the launcher path
+    /// changes, so a confirmation never carries over to a different binary.
+    pub trust_ack: bool,
+    /// An elevating step was clicked and is waiting for that confirmation.
+    pub ask_trust: bool,
 }
 
 impl OptimizeState {
@@ -112,27 +126,11 @@ pub struct GameConfigState {
     pub blocked: Option<String>,
 }
 
-/// Which screen the Apply tab shows: the round button, the progress ring, or
-/// the results summary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ApplyPhase {
-    #[default]
-    Idle,
-    Running,
-    Done,
-}
-
-/// State for the one-click "Apply Performance Optimizer" action.
+/// State of the last Fix or Undo click.
 #[derive(Default)]
 pub struct OneClickState {
-    /// Which apply screen is showing.
-    pub phase: ApplyPhase,
-    /// True when the current/last run was an undo rather than an apply.
-    pub undoing: bool,
     /// Per-step outcome of the last run, in the order the steps ran.
     pub steps: Vec<(String, Result<String, String>)>,
-    /// When the last run started; drives the staggered step-reveal animation.
-    pub started: Option<Instant>,
     /// Set while the driver-profile job this run started is still in flight, so
     /// its result can be folded back into `steps` when it finishes.
     pub driver_step: Option<String>,
@@ -296,19 +294,22 @@ pub struct App {
     pub benchmark: BenchmarkState,
     #[cfg(windows)]
     pub update: crate::update::UpdateState,
-    /// When the app opened; drives the startup splash screen.
-    splash_started: Instant,
-    /// Lazily-uploaded splash logo texture.
-    splash_texture: Option<egui::TextureHandle>,
+    #[cfg(windows)]
+    pub driver: crate::driver::DriverCheck,
+    /// What is really on, and its history.
+    pub monitor: crate::status::Monitor,
+    /// What to switch on once the first check is in: the rest of a Fix click
+    /// that had to restart the app as admin.
+    pub fix_on_start: Option<String>,
 }
 
 impl App {
     /// Construct the app and kick off background hardware detection.
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        configure_ui(&cc.egui_ctx);
+        crate::theme::apply(&cc.egui_ctx);
         let detect_rx = detect::spawn(cc.egui_ctx.clone());
         Self {
-            tab: Tab::Hardware,
+            tab: Tab::Home,
             detect_rx,
             detection: None,
             optimize: OptimizeState::default(),
@@ -318,64 +319,12 @@ impl App {
             benchmark: BenchmarkState::new(),
             #[cfg(windows)]
             update: crate::update::UpdateState::new(cc.egui_ctx.clone()),
-            splash_started: Instant::now(),
-            splash_texture: None,
+            #[cfg(windows)]
+            driver: crate::driver::DriverCheck::new(cc.egui_ctx.clone()),
+            monitor: crate::status::Monitor::new(),
+            fix_on_start: std::env::args()
+                .find_map(|a| Some(a.strip_prefix("--fix=")?.to_string())),
         }
-    }
-
-    /// Startup splash: the app logo centered, version bottom-right, fading out
-    /// into the app. Returns true while it is showing (the app UI waits).
-    fn splash_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        const TOTAL: Duration = Duration::from_millis(1800);
-        const FADE_SECS: f32 = 0.45;
-
-        let elapsed = self.splash_started.elapsed();
-        if elapsed >= TOTAL {
-            return false;
-        }
-        let ctx = ui.ctx().clone();
-        let texture = self.logo_texture(&ctx);
-
-        let rect = ctx.content_rect();
-        let painter = ui.painter();
-        painter.rect_filled(rect, 0.0, crate::theme::BG);
-        // Fade the logo and version out over the last FADE_SECS of the splash.
-        let remaining = (TOTAL - elapsed).as_secs_f32();
-        let opacity = (remaining / FADE_SECS).clamp(0.0, 1.0);
-        let side = 230.0;
-        painter.image(
-            texture.id(),
-            egui::Rect::from_center_size(rect.center(), egui::vec2(side, side)),
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE.gamma_multiply(opacity),
-        );
-        painter.text(
-            rect.right_bottom() - egui::vec2(14.0, 10.0),
-            egui::Align2::RIGHT_BOTTOM,
-            format!("v{}", env!("CARGO_PKG_VERSION")),
-            egui::FontId::monospace(12.0),
-            crate::theme::INK_3.gamma_multiply(opacity),
-        );
-        ctx.request_repaint();
-        true
-    }
-
-    /// The bundled logo as an egui texture, uploaded once and shared by the
-    /// splash screen and the enhance-style apply screen.
-    pub(crate) fn logo_texture(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
-        self.splash_texture
-            .get_or_insert_with(|| {
-                let img = image::load_from_memory(include_bytes!("../../../assets/icon.png"))
-                    .expect("bundled icon.png is valid")
-                    .into_rgba8();
-                let size = [img.width() as usize, img.height() as usize];
-                ctx.load_texture(
-                    "splash-logo",
-                    egui::ColorImage::from_rgba_unmultiplied(size, &img),
-                    Default::default(),
-                )
-            })
-            .clone()
     }
 
     /// Poll the detection channel; when the result lands, seed dependent state.
@@ -529,6 +478,19 @@ impl App {
     }
 
     /// Primary GPU model for stamping into sessions.
+    /// Version of the installed NVIDIA driver, for cards NVIDIA still updates.
+    pub fn gpu_driver(&self) -> Option<String> {
+        #[cfg(windows)]
+        return self
+            .detection
+            .as_ref()?
+            .gpus
+            .iter()
+            .find_map(crate::driver::installed_version);
+        #[cfg(not(windows))]
+        None
+    }
+
     pub fn gpu_label(&self) -> String {
         self.detection
             .as_ref()
@@ -558,9 +520,6 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.splash_ui(ui) {
-            return;
-        }
         self.poll_detection();
         self.poll_capture();
         #[cfg(windows)]
@@ -568,6 +527,9 @@ impl eframe::App for App {
         #[cfg(windows)]
         self.poll_update();
         self.drive_overlay(&ui.ctx().clone());
+        self.monitor_tick(&ui.ctx().clone());
+        #[cfg(windows)]
+        self.driver.poll();
 
         // The GL clear is transparent for the overlay viewport's sake, so any
         // pixel the panels miss (stroke insets, rounded corners) would show the
@@ -575,147 +537,36 @@ impl eframe::App for App {
         ui.painter()
             .rect_filled(ui.ctx().content_rect(), 0.0, crate::theme::BG);
 
-        egui::Panel::left("nav")
-            .exact_size(232.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(crate::theme::PANEL)
-                    .stroke(egui::Stroke::new(1.0, crate::theme::STROKE_SOFT))
-                    .inner_margin(egui::Margin::symmetric(12, 20)),
-            )
-            .show(ui, |ui| {
-                self.sidebar(ui);
-            });
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                crate::theme::content_column(ui, |ui| match self.tab {
-                    Tab::Hardware => self.hardware_ui(ui),
-                    Tab::Optimize => self.optimize_ui(ui),
-                    Tab::Benchmark => self.benchmark_ui(ui),
-                });
-            });
-        });
-    }
-}
-
-impl App {
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        use crate::theme;
-
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            ui.label(
-                egui::RichText::new("BDO")
-                    .font(egui::FontId::new(17.0, theme::display()))
-                    .color(theme::INK),
-            );
-            ui.label(
-                egui::RichText::new("//")
-                    .font(egui::FontId::new(17.0, theme::display()))
-                    .color(theme::ACCENT),
-            );
-            ui.label(
-                egui::RichText::new("OPTIMIZER")
-                    .font(egui::FontId::new(17.0, theme::display()))
-                    .color(theme::INK),
-            );
-        });
-        ui.add_space(16.0);
-
-        let inspect_done = self.detection.is_some();
-        let apply_done = matches!(&self.optimize.verify, Some(VerifyOutcome::Match { .. }));
-        for (tab, num, label, done) in [
-            (Tab::Hardware, "1", "Inspect", inspect_done),
-            (Tab::Optimize, "2", "Apply", apply_done),
-            (Tab::Benchmark, "3", "Measure", false),
-        ] {
-            if nav_row(ui, self.tab == tab, num, label, done) {
-                self.tab = tab;
-            }
-        }
-
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.add_space(2.0);
+        let black = |x, y| {
             egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(10, 0))
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "v{} · windows-x64",
-                            env!("CARGO_PKG_VERSION")
-                        ))
-                        .monospace()
-                        .size(11.0)
-                        .color(theme::INK_3),
-                    );
-                    ui.label(
-                        egui::RichText::new(self.gpu_label())
-                            .size(12.0)
-                            .color(theme::INK_2),
-                    );
-                    ui.label(
-                        egui::RichText::new(self.cpu_label())
-                            .size(12.0)
-                            .color(theme::INK_2),
-                    );
-                    ui.add_space(10.0);
-                    ui.separator();
-                });
-            #[cfg(windows)]
-            self.update_row(ui);
-        });
-    }
-}
+                .fill(crate::theme::BG)
+                .inner_margin(egui::Margin::symmetric(x, y))
+        };
+        egui::Panel::left("nav")
+            .exact_size(88.0)
+            .resizable(false)
+            .frame(black(8, 4))
+            .show(ui, |ui| self.rail(ui));
+        egui::Panel::top("status")
+            .exact_size(56.0)
+            .resizable(false)
+            .frame(black(24, 0))
+            .show(ui, |ui| self.status_bar(ui));
 
-/// One sidebar navigation row: number, label, optional done-check, and the
-/// accent bar on the active row. Custom-painted for left alignment.
-fn nav_row(ui: &mut egui::Ui, active: bool, num: &str, label: &str, done: bool) -> bool {
-    use crate::theme;
-
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::click());
-    let painter = ui.painter();
-    if active || response.hovered() {
-        painter.rect_filled(rect, egui::CornerRadius::same(9), theme::HOVER);
+        egui::CentralPanel::default()
+            .frame(black(0, 0))
+            .show(ui, |ui| {
+                // Each screen keeps its own scroll position.
+                egui::ScrollArea::vertical()
+                    .id_salt(self.tab)
+                    .show(ui, |ui| {
+                        crate::theme::content_column(ui, |ui| match self.tab {
+                            Tab::Home => self.home_ui(ui),
+                            Tab::Benchmark => self.benchmark_ui(ui),
+                            Tab::History => self.history_ui(ui),
+                            Tab::Options => self.options_ui(ui),
+                        });
+                    });
+            });
     }
-    if active {
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(rect.left() - 12.0, rect.top() + 8.0),
-                egui::pos2(rect.left() - 9.0, rect.bottom() - 8.0),
-            ),
-            egui::CornerRadius::same(2),
-            theme::ACCENT,
-        );
-    }
-    let ink = if active { theme::INK } else { theme::INK_2 };
-    painter.text(
-        egui::pos2(rect.left() + 14.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        num,
-        egui::FontId::new(12.0, theme::display()),
-        if active { theme::ACCENT } else { theme::INK_3 },
-    );
-    painter.text(
-        egui::pos2(rect.left() + 34.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::new(14.0, egui::FontFamily::Proportional),
-        ink,
-    );
-    if done {
-        painter.text(
-            egui::pos2(rect.right() - 12.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            egui_phosphor::regular::CHECK,
-            egui::FontId::new(13.0, egui::FontFamily::Proportional),
-            theme::OK,
-        );
-    }
-    response.clicked()
-}
-
-fn configure_ui(ctx: &egui::Context) {
-    crate::theme::apply(ctx);
 }

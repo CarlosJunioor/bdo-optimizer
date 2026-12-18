@@ -1,12 +1,12 @@
-//! Optimize tab: a one-button apply flow (round button → BDO-enhance-styled
-//! progress screen in `enhance.rs` → results screen), with the individual
-//! sections kept under an Advanced collapsible for fixing blockers and
-//! fine-tuning.
+//! Applying, undoing and fine-tuning each setting. The home screen calls the
+//! steps here; the sections behind Options are the same work, one by one.
 
 use egui::{Color32, RichText};
 
-use crate::app::{App, ApplyPhase, Tab, VerifyOutcome};
+use crate::app::{App, VerifyOutcome};
 use crate::format;
+#[cfg(windows)]
+use crate::status::OptId;
 
 const OK_GREEN: Color32 = crate::theme::OK;
 const WARN: Color32 = crate::theme::WARN;
@@ -58,175 +58,6 @@ fn available_masks(
         add(mask, profile, false);
     }
     rows
-}
-
-/// Animation clock id for the success checkmark on one-click step `index`.
-fn check_id(index: usize) -> egui::Id {
-    egui::Id::new(("oneclick-check", index))
-}
-
-/// Reset one checkmark's clock to zero so its next frame draws in from nothing.
-///
-/// `animate_bool_with_time` seeds an unknown id at its *target* value, so a
-/// checkmark rendered for the first time would appear already finished. Forcing
-/// the clock to `false` over a zero-length animation gives it somewhere to
-/// travel from.
-fn seed_checks_at(ctx: &egui::Context, index: usize) {
-    ctx.animate_bool_with_time(check_id(index), false, 0.0);
-}
-
-/// Seed the clocks for steps `0..count`.
-fn seed_checks(ctx: &egui::Context, count: usize) {
-    for index in 0..count {
-        seed_checks_at(ctx, index);
-    }
-}
-
-/// A checkmark that pops its ring in and then draws its stroke, left to right.
-///
-/// Progress comes from egui's animation clock keyed on `id`; the caller seeds
-/// that clock when the row first appears (see [`seed_checks_at`]).
-fn animated_check(ui: &mut egui::Ui, id: egui::Id, color: Color32) {
-    const DURATION: f32 = 0.55;
-    let side = 15.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
-    let t = ui.ctx().animate_bool_with_time(id, true, DURATION);
-    if t < 1.0 {
-        ui.ctx().request_repaint();
-    }
-
-    let painter = ui.painter();
-    let center = rect.center();
-    let radius = side * 0.5 - 1.0;
-
-    // Ring: eases out with a slight overshoot that settles as the stroke starts.
-    let pop = ease_out_cubic((t / 0.35).clamp(0.0, 1.0));
-    let scale = pop * (1.0 + 0.2 * (1.0 - pop));
-    painter.circle_stroke(
-        center,
-        radius * scale,
-        egui::Stroke::new(1.4, color.gamma_multiply(0.5)),
-    );
-
-    // Stroke: two segments treated as one path, revealed by arc length so the
-    // corner is crossed at a constant speed rather than jumping.
-    let points = [
-        center + egui::vec2(-radius * 0.48, radius * 0.04),
-        center + egui::vec2(-radius * 0.14, radius * 0.42),
-        center + egui::vec2(radius * 0.52, -radius * 0.42),
-    ];
-    let drawn = ease_out_cubic(((t - 0.28) / (1.0 - 0.28)).clamp(0.0, 1.0));
-    let first = (points[1] - points[0]).length();
-    let length = drawn * (first + (points[2] - points[1]).length());
-    let stroke = egui::Stroke::new(2.0, color);
-    if length > 0.0 {
-        let head = length.min(first);
-        painter.line_segment(
-            [
-                points[0],
-                points[0] + (points[1] - points[0]).normalized() * head,
-            ],
-            stroke,
-        );
-        if length > first {
-            let head = length - first;
-            painter.line_segment(
-                [
-                    points[1],
-                    points[1] + (points[2] - points[1]).normalized() * head,
-                ],
-                stroke,
-            );
-        }
-    }
-}
-
-fn ease_out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
-
-/// How many one-click steps are shown `elapsed` seconds after the click: one
-/// immediately, then one more every `STEP_STAGGER` seconds, capped at `total`.
-const STEP_STAGGER: f32 = 0.6;
-
-fn revealed_steps(elapsed: f32, total: usize) -> usize {
-    ((elapsed / STEP_STAGGER) as usize + 1).min(total)
-}
-
-/// Animation clock ids for the apply flow.
-fn progress_id() -> egui::Id {
-    egui::Id::new("apply-progress")
-}
-fn fade_id() -> egui::Id {
-    egui::Id::new("apply-fadeout")
-}
-fn done_fade_id() -> egui::Id {
-    egui::Id::new("apply-donefade")
-}
-
-/// The big round Apply button. Returns true when clicked (only while enabled).
-fn round_apply_button(ui: &mut egui::Ui, enabled: bool) -> bool {
-    let size = 170.0;
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(size, size),
-        if enabled {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        },
-    );
-    let response = if enabled {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
-    };
-
-    let accent = crate::theme::ACCENT;
-    let hovered = enabled && response.hovered();
-    let (fill, ring, ink, sub) = if enabled {
-        (
-            accent.gamma_multiply(if hovered { 0.30 } else { 0.20 }),
-            accent,
-            crate::theme::INK,
-            crate::theme::INK_2,
-        )
-    } else {
-        (
-            crate::theme::PANEL,
-            crate::theme::STROKE_SOFT,
-            crate::theme::INK_3,
-            crate::theme::INK_3,
-        )
-    };
-
-    let painter = ui.painter();
-    let center = rect.center();
-    let radius = size / 2.0 - 8.0;
-    painter.circle_filled(center, radius, fill);
-    painter.circle_stroke(center, radius, egui::Stroke::new(2.0, ring));
-    if enabled {
-        // Soft outer glow ring, slightly stronger on hover.
-        painter.circle_stroke(
-            center,
-            radius + 6.0,
-            egui::Stroke::new(1.2, accent.gamma_multiply(if hovered { 0.55 } else { 0.3 })),
-        );
-    }
-    painter.text(
-        center - egui::vec2(0.0, 8.0),
-        egui::Align2::CENTER_CENTER,
-        "APPLY",
-        egui::FontId::new(26.0, crate::theme::display()),
-        ink,
-    );
-    painter.text(
-        center + egui::vec2(0.0, 16.0),
-        egui::Align2::CENTER_CENTER,
-        "PERFORMANCE OPTIMIZER",
-        egui::FontId::new(9.0, crate::theme::display()),
-        sub,
-    );
-    enabled && response.clicked()
 }
 
 /// Turn a config-file sweep into one step outcome, refusing to call a partial
@@ -289,7 +120,7 @@ fn config_step_result(
 
 #[cfg(windows)]
 fn verification_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
-    last.map(|last| now.saturating_duration_since(last) >= std::time::Duration::from_secs(1))
+    last.map(|last| now.saturating_duration_since(last) >= std::time::Duration::from_secs(3))
         .unwrap_or(true)
 }
 
@@ -329,112 +160,7 @@ impl App {
         let _ = ctx;
     }
 
-    pub(crate) fn optimize_ui(&mut self, ui: &mut egui::Ui) {
-        use egui_phosphor::regular as icons;
-
-        crate::theme::screen_heading(
-            ui,
-            "Apply",
-            "One click applies the whole optimization — CPU-affinity shortcut, config \
-             tweaks, and driver profile. Everything can be undone.",
-        );
-
-        if self.detection.is_none() {
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Detecting hardware…");
-            });
-            return;
-        }
-
-        // Elevating with a *different* administrator's credentials moves every
-        // per-user target — HKCU, Documents, AppData — to that account. The
-        // steps would all succeed and none of them would reach the profile the
-        // player actually uses, so say so rather than let it look like it
-        // worked.
-        #[cfg(windows)]
-        if let Some(origin) = crate::relaunch::elevated_into_another_account() {
-            ui.add_space(8.0);
-            crate::theme::section_card(ui, icons::WARNING, "Wrong Windows account", |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "This window is running as {}, but you started it from {origin}. The \
-                         config-file edits, the Windows setting and the desktop shortcut all \
-                         apply to the account they run as — so they would land on the wrong \
-                         profile and Black Desert would not see them.",
-                        crate::relaunch::current_account()
-                    ))
-                    .color(WARN)
-                    .size(13.0),
-                );
-                ui.label(
-                    RichText::new(
-                        "Sign in as an administrator and run it there, or run it normally: \
-                         everything except the NVIDIA driver profile works without \
-                         administrator rights.",
-                    )
-                    .size(12.0)
-                    .weak(),
-                );
-            });
-            return;
-        }
-
-        // Keep verification ticking regardless of which screen is up, so the
-        // sidebar check and the "verified" footer stay live.
-        self.poll_verification(ui.ctx());
-
-        match self.oneclick.phase {
-            ApplyPhase::Idle => self.apply_idle_ui(ui),
-            ApplyPhase::Running => self.apply_running_ui(ui),
-            ApplyPhase::Done => self.apply_done_ui(ui),
-        }
-
-        if self.oneclick.phase == ApplyPhase::Running {
-            return;
-        }
-        ui.add_space(20.0);
-        egui::CollapsingHeader::new("Advanced: individual settings")
-            .id_salt("apply_advanced")
-            .show(ui, |ui| {
-                crate::theme::section_card(ui, icons::FOLDER_OPEN, "Game path", |ui| {
-                    self.game_path_section(ui)
-                });
-                crate::theme::section_card(ui, icons::CIRCUITRY, "Affinity", |ui| {
-                    self.mask_section(ui)
-                });
-                crate::theme::section_card(
-                    ui,
-                    icons::ROCKET_LAUNCH,
-                    "Apply for this launch",
-                    |ui| self.actions_section(ui),
-                );
-                crate::theme::section_card(ui, icons::SEAL_CHECK, "Automatic verification", |ui| {
-                    self.verify_section(ui)
-                });
-                if self.show_nvidia_section() {
-                    crate::theme::section_card(
-                        ui,
-                        icons::SHIELD_CHECK,
-                        "NVIDIA driver profile",
-                        |ui| self.nvidia_section(ui),
-                    );
-                }
-                if self.show_amd_section() {
-                    crate::theme::section_card(ui, icons::SLIDERS, "AMD Radeon settings", |ui| {
-                        self.amd_section(ui)
-                    });
-                }
-                if cfg!(windows) {
-                    crate::theme::section_card(ui, icons::FILE_TEXT, "Game config files", |ui| {
-                        self.gameconfig_section(ui)
-                    });
-                }
-            });
-    }
-
-    fn show_nvidia_section(&self) -> bool {
+    pub(crate) fn show_nvidia_section(&self) -> bool {
         cfg!(windows)
             && self
                 .detection
@@ -442,7 +168,7 @@ impl App {
                 .is_some_and(|d| d.gpus.iter().any(|g| g.vendor == bdo_hw::GpuVendor::Nvidia))
     }
 
-    fn show_amd_section(&self) -> bool {
+    pub(crate) fn show_amd_section(&self) -> bool {
         cfg!(windows)
             && self.detection.as_ref().is_some_and(|d| {
                 d.gpus.iter().any(|g| g.vendor == bdo_hw::GpuVendor::Amd)
@@ -450,421 +176,176 @@ impl App {
             })
     }
 
-    /// Small footer shown on the idle and done screens once the running game
-    /// verifiably carries the selected mask.
-    fn verified_footer(&mut self, ui: &mut egui::Ui) {
-        if !matches!(&self.optimize.verify, Some(VerifyOutcome::Match { .. })) {
+    /// Re-read what the current launcher's permissions say about who could
+    /// replace it, when — and only when — the launcher path has changed.
+    ///
+    /// Changing the path drops any previous confirmation with it: consent is
+    /// about one exact binary, and the whole point of the warning is that a
+    /// different path may be a different program.
+    #[cfg(windows)]
+    fn refresh_launcher_trust(&mut self) {
+        let Some(path) = self.optimize.launcher_path() else {
+            self.optimize.launcher_trust = None;
+            self.optimize.trust_ack = false;
+            return;
+        };
+        if self
+            .optimize
+            .launcher_trust
+            .as_ref()
+            .is_some_and(|(known, _)| *known == path)
+        {
             return;
         }
-        ui.add_space(10.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new("Verified: the running game matches the selected affinity mask.")
-                    .color(OK_GREEN)
-                    .strong(),
-            );
-            if ui.button("Continue to Measure").clicked() {
-                self.tab = Tab::Benchmark;
-            }
-        });
+        let trust = bdo_launch::launcher_trust(&path);
+        self.optimize.launcher_trust = Some((path, trust));
+        self.optimize.trust_ack = false;
     }
 
-    // --------------------------------------------------------- One-button apply
-    /// Idle screen: the round Apply button, its preflight blockers, and the
-    /// undo link.
-    fn apply_idle_ui(&mut self, ui: &mut egui::Ui) {
-        if cfg!(windows) && !self.video.inspector_resolved {
-            self.video.inspector_resolved = true;
-            self.video.inspector = crate::video::resolve();
+    /// What the elevating actions are allowed to assume the user has agreed to.
+    #[cfg(windows)]
+    fn elevation_consent(&self) -> bdo_launch::ElevationConsent {
+        if self.optimize.trust_ack {
+            bdo_launch::ElevationConsent::Given
+        } else {
+            bdo_launch::ElevationConsent::Withheld
         }
-        let blockers = self.one_click_blockers();
-        let ready = blockers.is_empty();
-        let needs_admin = cfg!(windows) && self.show_nvidia_section() && !self.benchmark.elevated;
-
-        ui.add_space(28.0);
-        let clicked = ui
-            .vertical_centered(|ui| {
-                let clicked = round_apply_button(ui, ready);
-                ui.add_space(12.0);
-                ui.label(
-                    RichText::new(
-                        "Creates the optimized desktop shortcut and applies the config-file \
-                         tweaks, windowed-game optimizations, and the GPU driver profile when \
-                         one is available. Everything is reversible.",
-                    )
-                    .size(12.0)
-                    .weak(),
-                );
-                clicked
-            })
-            .inner;
-        if clicked {
-            self.start_apply(ui.ctx(), false);
-        }
-
-        // Preflight: every reason the button is disabled, spelled out so the
-        // user knows exactly what to fix before they can click.
-        if !ready {
-            ui.add_space(10.0);
-            ui.vertical_centered(|ui| {
-                for blocker in &blockers {
-                    ui.label(
-                        RichText::new(format!("🔒 {blocker}"))
-                            .color(WARN)
-                            .size(13.0),
-                    );
-                }
-            });
-        }
-
-        // Elevation is not required to apply — it only unlocks the NVIDIA step
-        // — so this is an offer beside a working button, not a gate in front of
-        // a disabled one.
-        #[cfg(windows)]
-        if needs_admin {
-            ui.add_space(10.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(
-                        "Running as administrator would also let this apply the NVIDIA driver \
-                         profile. Without it, the other steps still run.",
-                    )
-                    .size(12.0)
-                    .weak(),
-                );
-                self.relaunch_admin_button(ui);
-            });
-        }
-        let _ = needs_admin;
-
-        if cfg!(windows) {
-            ui.add_space(14.0);
-            let undo = ui
-                .vertical_centered(|ui| {
-                    ui.small_button("Undo a previous optimization")
-                        .on_hover_text(
-                            "Restores the config files from their backups, puts the Windows \
-                             setting back exactly as it was, and restores the previous driver \
-                             profile.",
-                        )
-                        .clicked()
-                })
-                .inner;
-            if undo {
-                self.start_apply(ui.ctx(), true);
-            }
-        }
-
-        self.verified_footer(ui);
     }
 
-    /// Kick off an apply or undo run and switch to the progress screen.
-    fn start_apply(&mut self, ctx: &egui::Context, undo: bool) {
-        if undo {
-            self.undo_one_click();
-        } else {
-            self.run_one_click();
-        }
-        self.oneclick.undoing = undo;
-        self.oneclick.started = Some(std::time::Instant::now());
-        self.oneclick.phase = ApplyPhase::Running;
-        seed_checks(ctx, self.oneclick.steps.len());
-        // Zero the progress/fade clocks so the run always animates from scratch.
-        ctx.animate_value_with_time(progress_id(), 0.0, 0.0);
-        ctx.animate_bool_with_time(fade_id(), false, 0.0);
-        ctx.animate_bool_with_time(done_fade_id(), false, 0.0);
-    }
-
-    /// Progress screen: the BDO enhancement window, driven by the real steps.
-    /// Each landed step raises the tier; the finale plays PEN on success or a
-    /// failed enhance when any step errored, then hands over to the results.
-    fn apply_running_ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        self.collect_driver_step(&ctx);
-
-        let driver_pending = self.oneclick.driver_step.is_some();
-        let total = self.oneclick.steps.len() + usize::from(driver_pending);
-        let elapsed = self
-            .oneclick
-            .started
-            .map(|s| s.elapsed().as_secs_f32())
-            .unwrap_or(1e6);
-        let visible = revealed_steps(elapsed, self.oneclick.steps.len());
-        let target = if total == 0 {
-            1.0
-        } else {
-            visible as f32 / total as f32
-        };
-        let progress = ctx.animate_value_with_time(progress_id(), target, 0.45);
-        let complete = !driver_pending && visible == self.oneclick.steps.len() && progress > 0.995;
-        // The fade clock times the finale: flash, shockwave and banner.
-        let finale = ctx.animate_bool_with_time(fade_id(), complete, 1.1);
-        if complete && finale >= 1.0 {
-            self.oneclick.phase = ApplyPhase::Done;
-            ctx.animate_bool_with_time(done_fade_id(), false, 0.0);
-            ctx.request_repaint();
-            return;
-        }
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
-
-        let failed = self
-            .oneclick
-            .steps
-            .iter()
-            .take(visible)
-            .any(|(_, r)| r.is_err());
-        let verb = if self.oneclick.undoing {
-            "Extracting"
-        } else {
-            "Enhancing"
-        };
-        let stage = if visible < self.oneclick.steps.len() {
-            format!("{verb}: {}", self.oneclick.steps[visible].0)
-        } else if driver_pending {
-            format!("{verb}: NVIDIA driver profile")
-        } else if failed {
-            "Enhancement failed — see what resisted below".to_string()
-        } else {
-            "Enhancement succeeded".to_string()
-        };
-        let mask_cores = bdo_hw::mask_to_cores(&self.optimize.mask_input)
-            .map(|c| c.len())
-            .unwrap_or(0);
-
-        let logo = self.logo_texture(&ctx);
-        let view = crate::enhance::EnhanceView {
-            steps: &self.oneclick.steps,
-            pending_driver: self.oneclick.driver_step.as_deref(),
-            visible,
-            progress,
-            elapsed,
-            finale: if complete { finale } else { 0.0 },
-            failed,
-            undoing: self.oneclick.undoing,
-            stage,
-            mask_hex: &self.optimize.mask_input,
-            mask_cores,
-        };
-        crate::enhance::draw(ui, &logo, &view);
-    }
-
-    /// Results screen: what was applied, what failed and how to fix it.
-    fn apply_done_ui(&mut self, ui: &mut egui::Ui) {
+    /// The exact binary this screen would run as administrator, shown *above*
+    /// the checklist so it is visible before the click that consents to it —
+    /// plus, when that binary sits where a program running as this user could
+    /// replace it, the warning and the confirmation that unlock the two
+    /// elevating steps.
+    ///
+    /// A Steam install lands here every time: Steam's installer grants
+    /// `BUILTIN\Users` full control of its own tree, so the folder really is
+    /// writable by anything running as the player. That is worth saying out
+    /// loud, and it is not a reason to lock them out of the app — everything
+    /// except the shortcut and Launch Now applies regardless, and those two
+    /// proceed on a deliberate confirmation.
+    #[cfg(windows)]
+    pub(crate) fn launcher_target_ui(&mut self, ui: &mut egui::Ui) {
         use egui_phosphor::regular as icons;
 
-        let ctx = ui.ctx().clone();
-        let t = ctx.animate_bool_with_time(done_fade_id(), true, 0.45);
-        if t < 1.0 {
-            ctx.request_repaint();
+        self.refresh_launcher_trust();
+        let Some((path, trust)) = self.optimize.launcher_trust.clone() else {
+            return;
+        };
+        // Nothing to warn about when there is no launcher there: the preflight
+        // blocker below already says so, and a permissions verdict on a file
+        // that does not exist would only read as alarming noise.
+        if !path.exists() {
+            return;
         }
-        let failures = self
-            .oneclick
-            .steps
-            .iter()
-            .filter(|(_, r)| r.is_err())
-            .count();
-
-        ui.add_space(24.0);
-        ui.scope(|ui| {
-            ui.set_opacity(t);
-            ui.vertical_centered(|ui| {
-                if failures == 0 {
-                    ui.label(
-                        RichText::new(icons::CHECK_CIRCLE)
-                            .size(52.0)
-                            .color(OK_GREEN),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(if self.oneclick.undoing {
-                            "Extraction complete — setup restored"
-                        } else {
-                            "PEN! Setup fully enhanced"
-                        })
-                        .font(egui::FontId::new(22.0, crate::theme::display()))
-                        .color(crate::theme::INK),
-                    );
-                    if !self.oneclick.undoing {
-                        ui.label(
-                            RichText::new(
-                                "Every optimization step landed. Start Black Desert with the \
-                                 new desktop shortcut and enjoy the optimized settings.",
-                            )
-                            .size(13.0)
-                            .weak(),
-                        );
-                    }
-                } else {
-                    ui.label(RichText::new(icons::WARNING).size(52.0).color(WARN));
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "Enhancement failed — {failures} step{} resisted",
-                            if failures == 1 { "" } else { "s" },
-                        ))
-                        .font(egui::FontId::new(22.0, crate::theme::display()))
-                        .color(crate::theme::INK),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "Durability lost: none. Fix the items below, then enhance again.",
-                        )
-                        .size(13.0)
-                        .weak(),
-                    );
-                }
-            });
-
-            ui.add_space(16.0);
-            for (index, (step, outcome)) in self.oneclick.steps.iter().enumerate() {
-                match outcome {
-                    Ok(detail) => {
-                        ui.horizontal(|ui| {
-                            animated_check(ui, check_id(index), OK_GREEN);
-                            ui.label(
-                                RichText::new(format!("{step}: {detail}"))
-                                    .color(OK_GREEN)
-                                    .size(12.0),
-                            );
-                        });
-                    }
-                    Err(e) => {
-                        ui.label(
-                            RichText::new(format!("✘ {step}: {e}"))
-                                .color(ERR)
-                                .size(12.0),
-                        );
-                    }
-                }
-            }
-            if failures == 0 && !self.oneclick.undoing {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(
-                        "Rollback any time: launch BDO normally, delete the shortcut, or use \
-                         \"Undo a previous optimization\". No global system settings were \
-                         changed.",
-                    )
+        ui.add_space(14.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("The shortcut and Launch Now will run this as administrator:")
                     .size(12.0)
                     .weak(),
-                );
-            }
+            );
+            ui.label(
+                RichText::new(path.display().to_string())
+                    .monospace()
+                    .size(12.0),
+            );
+        });
 
-            ui.add_space(14.0);
-            ui.vertical_centered(|ui| {
-                if ui
-                    .button(if failures == 0 {
-                        "Back"
-                    } else {
-                        "Fix and retry"
-                    })
-                    .clicked()
-                {
-                    self.oneclick.phase = ApplyPhase::Idle;
-                }
-            });
-            self.verified_footer(ui);
+        let Some(reason) = trust.refusal_reason() else {
+            return;
+        };
+        let ack = &mut self.optimize.trust_ack;
+        crate::theme::section_card(ui, icons::WARNING, "Check this path first", |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} — {reason}. Any program running as you can put a different file there, \
+                     and both the desktop shortcut and Launch Now start whatever is at that path \
+                     as administrator, so a replacement would run with full rights. A Steam \
+                     install always looks like this: Steam's installer gives every account on \
+                     the PC full control of its own folders.",
+                    path.display()
+                ))
+                .color(WARN)
+                .size(13.0),
+            );
+            ui.label(
+                RichText::new(
+                    "If that is where you installed Black Desert, this is expected. Confirm to \
+                     let the shortcut and Launch Now use it — every other step applies either \
+                     way.",
+                )
+                .size(12.0)
+                .weak(),
+            );
+            ui.checkbox(ack, "I checked the path above — use it anyway");
         });
     }
 
-    /// Everything that would make a one-click run fail, checked before the
-    /// button is enabled. Uses only state that is already polled each frame —
-    /// no extra process or disk scans.
-    fn one_click_blockers(&self) -> Vec<String> {
-        let mut blockers = Vec::new();
-        if !cfg!(windows) {
-            blockers.push(
-                "Windows only — Black Desert and these optimizations require Windows.".to_string(),
-            );
-            return blockers;
+    /// Open an elevated copy of the app and close this one. `fix` names what the
+    /// copy should switch on when it starts. Returns whether it is starting.
+    #[cfg(windows)]
+    pub(crate) fn relaunch_admin(&mut self, ctx: &egui::Context, fix: Option<&str>) -> bool {
+        use crate::relaunch::RelaunchOutcome;
+        self.benchmark.relaunch_error = None;
+        let args = fix.map(|what| format!("--fix={what}")).unwrap_or_default();
+        match crate::relaunch::relaunch_as_admin(&args) {
+            RelaunchOutcome::Launched => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return true;
+            }
+            RelaunchOutcome::Cancelled => {}
+            RelaunchOutcome::Failed(e) => self.benchmark.relaunch_error = Some(e),
         }
-        if matches!(
-            self.optimize.verify,
-            Some(VerifyOutcome::Match { .. }) | Some(VerifyOutcome::Mismatch { .. })
-        ) {
-            blockers.push(
-                "Black Desert is running — close it first; the game rewrites its config files \
-                 on exit."
-                    .to_string(),
-            );
-        }
-        if !self
-            .optimize
-            .launcher_path()
-            .map(|p| p.exists())
-            .unwrap_or(false)
-        {
-            blockers.push(
-                "No game launcher found — pick BlackDesertLauncher.exe in the Game path \
-                 section below."
-                    .to_string(),
-            );
-        }
-        let logical = self.detection.as_ref().map(|d| d.cpu.logical_cores);
-        if bdo_launch::parse_mask_hex(&self.optimize.mask_input)
-            .and_then(|mask| bdo_launch::validate_mask(mask, logical))
-            .is_err()
-        {
-            blockers.push(
-                "The affinity mask is invalid — fix it in the Affinity section below.".to_string(),
-            );
-        }
-        if self.show_nvidia_section()
-            && self.benchmark.elevated
-            && crate::video::has_restore_record()
-        {
-            blockers.push(
-                "Restore the previous NVIDIA profile before applying another driver change."
-                    .to_string(),
-            );
-        }
-        // The NVIDIA profile is deliberately *not* a blocker. It is one step of
-        // four, and the other three — the affinity shortcut, the config files
-        // and the per-user Windows setting — all work as a standard user.
-        // Blocking the whole button on it meant a non-elevated user on an
-        // NVIDIA machine could not run any of them, which is neither what the
-        // README promises nor what the button is for. The driver step reports
-        // itself as unavailable in the results instead; see
-        // [`Self::one_click_driver_profile`].
-        blockers
+        false
     }
 
-    /// The "Restart as administrator" button plus its error line, shared by
-    /// the one-click preflight and the NVIDIA section.
+    /// The "Restart as admin" button plus its error line.
     #[cfg(windows)]
-    fn relaunch_admin_button(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .button(RichText::new("🛡 Restart as administrator").strong())
-            .on_hover_text("Relaunches this app with a UAC prompt, then closes this window.")
-            .clicked()
-        {
-            self.benchmark.relaunch_error = None;
-            match crate::relaunch::relaunch_as_admin() {
-                crate::relaunch::RelaunchOutcome::Launched => {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                crate::relaunch::RelaunchOutcome::Cancelled => {}
-                crate::relaunch::RelaunchOutcome::Failed(e) => {
-                    self.benchmark.relaunch_error = Some(e);
-                }
-            }
+    pub(crate) fn relaunch_admin_button(&mut self, ui: &mut egui::Ui) {
+        use egui_phosphor::regular as icons;
+        if crate::theme::action(ui, icons::SHIELD, "Restart as admin", true).clicked() {
+            self.relaunch_admin(ui.ctx(), None);
         }
         if let Some(err) = &self.benchmark.relaunch_error {
-            ui.label(
-                RichText::new(format!("Could not relaunch: {err}"))
-                    .color(ERR)
-                    .size(12.0),
-            );
+            ui.label(RichText::new(format!("Could not relaunch: {err}")).color(ERR));
         }
     }
 
-    /// Fold a finished driver-profile job started by the one-click button back
+    /// Start the game through its launcher with the selected cores.
+    #[cfg(windows)]
+    pub(crate) fn play(&mut self) {
+        if self.needs_trust() {
+            return;
+        }
+        self.optimize.launch_result = Some(win_actions::launch(
+            self.optimize.launcher_path(),
+            &self.optimize.mask_input,
+            self.optimize.steam,
+            self.elevation_consent(),
+        ));
+        self.monitor.user_changed();
+    }
+
+    /// The launcher sits where another program could replace it, and the user
+    /// has not confirmed that exact path yet. Puts the question on Home.
+    #[cfg(windows)]
+    fn needs_trust(&mut self) -> bool {
+        self.refresh_launcher_trust();
+        self.optimize.ask_trust = !self.optimize.trust_ack
+            && self
+                .optimize
+                .launcher_trust
+                .as_ref()
+                .is_some_and(|(path, trust)| path.exists() && trust.refusal_reason().is_some());
+        self.optimize.ask_trust
+    }
+
     /// Drain the driver-profile worker's result into `video.last`.
     ///
     /// Called from the app update loop every frame, not from a section UI: the
-    /// one-click progress screen hides the NVIDIA section entirely, so draining
-    /// there would deadlock the run at "Applying: NVIDIA driver profile" — the
-    /// worker done, its result forever unread.
+    /// NVIDIA section is usually folded away, and draining there would leave a
+    /// finished job's result unread.
     #[cfg(windows)]
     pub fn poll_driver_worker(&mut self) {
         use std::sync::mpsc::TryRecvError;
@@ -908,52 +389,43 @@ impl App {
             // Bookkeeping is done; release the machine-wide lock so another
             // instance can take its turn.
             self.video.driver_lock = None;
+            self.collect_driver_step();
+            self.monitor.user_changed();
         }
     }
 
-    /// into its step list. The driver pipeline is the only asynchronous step, so
+    /// Fold the finished driver job into the step list. The driver pipeline is the only asynchronous step, so
     /// its result arrives a frame or two after the rest.
     #[cfg(windows)]
-    fn collect_driver_step(&mut self, ctx: &egui::Context) {
-        if self.video.worker.is_some() {
-            return;
-        }
+    fn collect_driver_step(&mut self) {
         let Some(step) = self.oneclick.driver_step.take() else {
             return;
         };
-        // This row appears frames after the synchronous ones, so it needs its
-        // own seed to animate instead of popping in finished.
-        seed_checks_at(ctx, self.oneclick.steps.len());
-        // A worker gone without a result must still be reported: dropping the
-        // row silently would let the results screen claim every step landed.
+        // A worker gone without a result must still be reported.
         let result = self.video.last.clone().unwrap_or_else(|| {
             Err("the driver-profile job ended without reporting a result".to_string())
         });
         self.oneclick.steps.push((step, result));
     }
 
-    #[cfg(not(windows))]
-    fn collect_driver_step(&mut self, _ctx: &egui::Context) {}
-
-    /// Run the safe steps in order, recording each outcome separately so a
-    /// failure in one never reads as a failure of the whole thing.
-    fn run_one_click(&mut self) {
-        self.oneclick.steps.clear();
-        self.oneclick.driver_step = None;
-
-        #[cfg(windows)]
-        {
-            self.one_click_affinity_shortcut();
-            self.one_click_config_files();
-            self.one_click_windowed_optimizations();
-            self.one_click_driver_profile(
-                crate::video::guide_settings(
-                    self.detection.as_ref().map_or(0, |d| d.cpu.physical_cores),
-                    self.video.ull,
-                ),
-                "apply",
-            );
+    /// Switch settings on, recording each outcome separately so a failure in one
+    /// never reads as a failure of the whole thing.
+    #[cfg(windows)]
+    pub(crate) fn fix(&mut self, ids: &[OptId]) {
+        self.oneclick = Default::default();
+        for id in ids {
+            match id {
+                OptId::Cpu => self.one_click_affinity_shortcut(),
+                OptId::Game => self.one_click_config_files(),
+                OptId::Windowed => self.one_click_windowed_optimizations(),
+                OptId::Gpu => {
+                    let cores = self.detection.as_ref().map_or(0, |d| d.cpu.physical_cores);
+                    let settings = crate::video::guide_settings(cores, self.video.ull);
+                    self.one_click_driver_profile(settings, "apply");
+                }
+            }
         }
+        self.monitor.user_changed();
     }
 
     /// Start the driver-profile job as part of a one-click run.
@@ -974,14 +446,19 @@ impl App {
             self.video.driver_lock = None;
             return;
         }
+        // Ask the driver, not the undo record: a driver update resets the
+        // profile and leaves the record behind.
+        if label == "apply" && crate::nvprofile::profile_holds(&settings) == Ok(true) {
+            self.oneclick
+                .steps
+                .push((STEP.into(), Ok("already applied".into())));
+            self.video.driver_lock = None;
+            return;
+        }
         if !self.benchmark.elevated {
             self.oneclick.steps.push((
                 STEP.into(),
-                Err(
-                    "needs administrator — use \"Restart as administrator\" in the NVIDIA \
-                     section below, then click again"
-                        .into(),
-                ),
+                Err("needs admin: use Restart as admin in Options, NVIDIA profile".into()),
             ));
             self.video.driver_lock = None;
             return;
@@ -1024,92 +501,132 @@ impl App {
         self.oneclick.driver_step = Some(STEP.to_string());
     }
 
-    /// Reverse everything [`Self::run_one_click`] applied.
-    fn undo_one_click(&mut self) {
-        self.oneclick.steps.clear();
-        self.oneclick.driver_step = None;
-
-        #[cfg(windows)]
-        {
-            const STEP: &str = "Game config files";
-            let game_absent = || bdo_bench::is_process_running(bdo_launch::GAME_EXE).is_none();
-            match crate::gameconfig::config_root() {
-                Some(root) if !game_absent() => {
-                    let _ = root;
-                    self.oneclick.steps.push((
-                        STEP.into(),
-                        Err("Black Desert is running — close it and click again".into()),
-                    ));
-                }
-                Some(root) => {
-                    let found = crate::gameconfig::discover(&root);
-                    let outcomes =
-                        crate::gameconfig::restore_files(&root, &found.files, &game_absent);
-                    let restored = outcomes
-                        .iter()
-                        .filter(|o| matches!(o.result, Ok(crate::gameconfig::FileChange::Restored)))
-                        .count();
-                    let result = config_step_result(
-                        &outcomes,
-                        &found.unreadable,
-                        format!("{restored} file(s) restored"),
-                    );
-                    self.oneclick.steps.push((STEP.into(), result));
-                    self.gameconfig.outcomes = outcomes;
-                    self.gameconfig.last_action = Some("restore");
-                }
-                None => self
-                    .oneclick
-                    .steps
-                    .push((STEP.into(), Err("Documents folder not found".into()))),
+    /// Put settings back to what they were before this app changed them.
+    #[cfg(windows)]
+    pub(crate) fn undo(&mut self, ids: &[OptId]) {
+        self.oneclick = Default::default();
+        for id in ids {
+            match id {
+                // Affinity ends with the game; there is nothing stored to undo.
+                OptId::Cpu => {}
+                OptId::Game => self.undo_config_files(),
+                OptId::Windowed => self.undo_windowed_optimizations(),
+                OptId::Gpu => self.undo_driver_profile(),
             }
+        }
+        self.monitor.user_changed();
+    }
 
-            let step = crate::winsettings::WINDOWED_OPT_LABEL.to_string();
-            match crate::winsettings::restore_windowed_optimizations() {
-                Ok(true) => self.oneclick.steps.push((step, Ok("put back".into()))),
-                Ok(false) => self
-                    .oneclick
-                    .steps
-                    .push((step, Ok("was never changed by this app".into()))),
-                Err(e) => self.oneclick.steps.push((step, Err(e))),
-            }
-
-            // Reset only what an apply actually wrote — see
-            // [`crate::video::restore_settings`]. With no record there is
-            // nothing this app can claim to have changed, so the profile is
-            // left alone rather than reset on a guess.
-            match crate::video::DriverLock::acquire() {
-                Ok(lock) => self.video.driver_lock = Some(lock),
-                Err(e) => {
-                    self.oneclick
-                        .steps
-                        .push(("NVIDIA driver profile".into(), Err(e)));
-                    return;
-                }
-            }
-            let applied = crate::video::recorded_applied();
-            let settings = crate::video::restore_settings(&applied);
-            if !crate::video::has_restore_record() {
+    #[cfg(windows)]
+    fn undo_config_files(&mut self) {
+        const STEP: &str = "Game config files";
+        let game_absent = || bdo_bench::is_process_running(bdo_launch::GAME_EXE).is_none();
+        match crate::gameconfig::config_root() {
+            Some(root) if !game_absent() => {
+                let _ = root;
                 self.oneclick.steps.push((
-                    "NVIDIA driver profile".into(),
-                    Ok("left alone — this app has no record of changing it".into()),
+                    STEP.into(),
+                    Err("Black Desert is running — close it and click again".into()),
                 ));
-                self.video.driver_lock = None;
-            } else {
-                self.one_click_driver_profile(settings, "restore");
             }
+            Some(root) => {
+                let found = crate::gameconfig::discover(&root);
+                let outcomes = crate::gameconfig::restore_files(&root, &found.files, &game_absent);
+                let restored = outcomes
+                    .iter()
+                    .filter(|o| matches!(o.result, Ok(crate::gameconfig::FileChange::Restored)))
+                    .count();
+                let result = config_step_result(
+                    &outcomes,
+                    &found.unreadable,
+                    format!("{restored} file(s) restored"),
+                );
+                self.oneclick.steps.push((STEP.into(), result));
+                self.gameconfig.outcomes = outcomes;
+                self.gameconfig.last_action = Some("restore");
+            }
+            None => self
+                .oneclick
+                .steps
+                .push((STEP.into(), Err("Documents folder not found".into()))),
+        }
+    }
+
+    #[cfg(windows)]
+    fn undo_windowed_optimizations(&mut self) {
+        let step = crate::winsettings::WINDOWED_OPT_LABEL.to_string();
+        match crate::winsettings::restore_windowed_optimizations() {
+            Ok(true) => self.oneclick.steps.push((step, Ok("put back".into()))),
+            Ok(false) => self.oneclick.steps.push((
+                step,
+                Err("this app did not turn it on, so there is nothing to put back".into()),
+            )),
+            Err(e) => self.oneclick.steps.push((step, Err(e))),
+        }
+    }
+
+    #[cfg(windows)]
+    fn undo_driver_profile(&mut self) {
+        // Reset only what an apply actually wrote — see
+        // [`crate::video::restore_settings`]. With no record there is
+        // nothing this app can claim to have changed, so the profile is
+        // left alone rather than reset on a guess.
+        match crate::video::DriverLock::acquire() {
+            Ok(lock) => self.video.driver_lock = Some(lock),
+            Err(e) => {
+                self.oneclick
+                    .steps
+                    .push(("NVIDIA driver profile".into(), Err(e)));
+                return;
+            }
+        }
+        let applied = crate::video::recorded_applied();
+        let settings = crate::video::restore_settings(&applied);
+        if !crate::video::has_restore_record() {
+            self.oneclick.steps.push((
+                "NVIDIA driver profile".into(),
+                Err("no record of this app changing it, so it was left alone".into()),
+            ));
+            self.video.driver_lock = None;
+        } else {
+            self.one_click_driver_profile(settings, "restore");
         }
     }
 
     /// Create the optimized run-with-affinity desktop shortcut, mirroring the
     /// result into the manual "Apply for this launch" section below.
+    ///
+    /// The only step of the run that writes a run-as-administrator link, so the
+    /// only one that carries the user's elevation consent. When that consent is
+    /// missing for a launcher anything could replace, this step fails with the
+    /// reason and the other three still apply — the alternative, blocking the
+    /// whole button, would leave a perfectly ordinary Steam player unable to
+    /// use the app at all.
     #[cfg(windows)]
-    fn one_click_affinity_shortcut(&mut self) {
+    pub(crate) fn one_click_affinity_shortcut(&mut self) {
         const STEP: &str = "CPU affinity";
+        // Recreating an identical shortcut is harmless but reads as repeated
+        // work — recognize our own shortcut and leave it alone.
+        if win_actions::shortcut_up_to_date(
+            self.optimize.launcher_path(),
+            &self.optimize.mask_input,
+            self.optimize.steam,
+        ) {
+            self.oneclick.steps.push((
+                STEP.into(),
+                Ok("optimized shortcut already on the desktop".into()),
+            ));
+            return;
+        }
+        // A confirmation belongs to one path, so this re-reads the verdict first.
+        if self.needs_trust() {
+            return;
+        }
         let result = win_actions::create_shortcut(
             self.optimize.launcher_path(),
             &self.optimize.mask_input,
             self.optimize.steam,
+            self.elevation_consent(),
         );
         self.optimize.shortcut_result = Some(result.clone());
         self.oneclick.steps.push((
@@ -1177,7 +694,7 @@ impl App {
     }
 
     // --------------------------------------------------------------- Game path
-    fn game_path_section(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn game_path_section(&mut self, ui: &mut egui::Ui) {
         if !cfg!(windows) {
             ui.label(
                 RichText::new(
@@ -1260,7 +777,7 @@ impl App {
     }
 
     // --------------------------------------------------------------- Mask entry
-    fn mask_section(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn mask_section(&mut self, ui: &mut egui::Ui) {
         let Some(detection) = &self.detection else {
             return;
         };
@@ -1398,7 +915,7 @@ impl App {
     }
 
     // ----------------------------------------------------------------- Actions
-    fn actions_section(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn actions_section(&mut self, ui: &mut egui::Ui) {
         if !cfg!(windows) {
             ui.label(
                 RichText::new(
@@ -1426,6 +943,11 @@ impl App {
                 .is_ok();
             let has_launcher = launcher.as_ref().map(|p| p.exists()).unwrap_or(false);
             let ready = has_launcher && mask_ok;
+            // Both buttons elevate, so both carry the same consent the Apply
+            // screen above collected. Neither is disabled on its account: the
+            // refusal comes back as a message naming the path, which is more
+            // use than a greyed-out button with nothing to read.
+            let consent = self.elevation_consent();
 
             ui.horizontal(|ui| {
                 if ui
@@ -1436,14 +958,19 @@ impl App {
                         launcher.clone(),
                         &mask_hex,
                         steam,
+                        consent,
                     ));
                 }
                 if ui
                     .add_enabled(ready, egui::Button::new("Launch Now with Affinity"))
                     .clicked()
                 {
-                    self.optimize.launch_result =
-                        Some(win_actions::launch(launcher.clone(), &mask_hex, steam));
+                    self.optimize.launch_result = Some(win_actions::launch(
+                        launcher.clone(),
+                        &mask_hex,
+                        steam,
+                        consent,
+                    ));
                     self.optimize.last_verify_at = None;
                 }
             });
@@ -1517,7 +1044,7 @@ impl App {
     /// only change *global* GPU settings — every game, not just BDO. There is
     /// no safe per-game write path for an external app, so unlike the NVIDIA
     /// side this stays a walkthrough instead of a button.
-    fn amd_section(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn amd_section(&mut self, ui: &mut egui::Ui) {
         if !cfg!(windows) {
             return;
         }
@@ -1553,7 +1080,7 @@ impl App {
         ui.label(
             RichText::new(
                 "Leave injection-based extras (e.g. the retired Anti-Lag+) alone — BDO runs \
-                 Easy Anti-Cheat. The original driver-level Anti-Lag is safe if you want to \
+                 an anti-cheat. The original driver-level Anti-Lag is safe if you want to \
                  try it.",
             )
             .size(12.0)
@@ -1564,7 +1091,7 @@ impl App {
     // ---------------------------------------------------- NVIDIA driver profile
     /// The guide's NVIDIA per-game profile tweaks, applied through the bundled
     /// Profile Inspector. Hidden entirely on non-Windows and non-NVIDIA hosts.
-    fn nvidia_section(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn nvidia_section(&mut self, ui: &mut egui::Ui) {
         if !cfg!(windows) {
             return;
         }
@@ -1667,10 +1194,7 @@ impl App {
                     let restorable = crate::video::has_restore_record();
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(
-                                !busy && !restorable,
-                                egui::Button::new("Apply guide profile"),
-                            )
+                            .add_enabled(!busy, egui::Button::new("Apply guide profile"))
                             .clicked()
                         {
                             let settings =
@@ -1764,7 +1288,7 @@ impl App {
     // ------------------------------------------------------- Game config files
     /// The guide's `GameOption.txt` / `gamevariable.xml` edits (PostFilter and
     /// Tessellation off), with one-time backups and a restore button.
-    fn gameconfig_section(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn gameconfig_section(&mut self, ui: &mut egui::Ui) {
         if !cfg!(windows) {
             return;
         }
@@ -1966,7 +1490,7 @@ impl App {
     }
 
     // ------------------------------------------------------------------ Verify
-    fn verify_section(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn verify_section(&mut self, ui: &mut egui::Ui) {
         ui.label(
             RichText::new(
                 "The app checks the running game every second. This is read-only; the game inherits the mask at launch.",
@@ -2028,7 +1552,7 @@ impl App {
 mod win_actions {
     use std::path::PathBuf;
 
-    use bdo_launch::{parse_mask_hex, ShortcutOptions, GAME_EXE};
+    use bdo_launch::{parse_mask_hex, ElevationConsent, ShortcutOptions, GAME_EXE};
 
     use crate::app::VerifyOutcome;
 
@@ -2036,22 +1560,36 @@ mod win_actions {
         launcher: Option<PathBuf>,
         mask_hex: &str,
         steam: bool,
+        consent: ElevationConsent,
     ) -> Result<PathBuf, String> {
         let launcher = launcher.ok_or_else(|| "no launcher path selected".to_string())?;
         let mut opts = ShortcutOptions::new(launcher, mask_hex.to_string());
         opts.steam = steam;
+        opts.consent = consent;
         bdo_launch::create_shortcut(opts).map_err(|e| e.to_string())
+    }
+
+    /// Read-only: the default desktop shortcut already carries exactly this
+    /// launcher, mask and Steam flag.
+    pub fn shortcut_up_to_date(launcher: Option<PathBuf>, mask_hex: &str, steam: bool) -> bool {
+        let Some(launcher) = launcher else {
+            return false;
+        };
+        let mut opts = ShortcutOptions::new(launcher, mask_hex.to_string());
+        opts.steam = steam;
+        bdo_launch::shortcut_matches(&opts)
     }
 
     pub fn launch(
         launcher: Option<PathBuf>,
         mask_hex: &str,
         steam: bool,
+        consent: ElevationConsent,
     ) -> Result<bdo_launch::LaunchMethod, bdo_launch::LaunchError> {
         let launcher = launcher
             .ok_or_else(|| bdo_launch::LaunchError::Os("no launcher path selected".into()))?;
         let mask = parse_mask_hex(mask_hex)?;
-        bdo_launch::launch_with_affinity(&launcher, mask, steam)
+        bdo_launch::launch_with_affinity(&launcher, mask, steam, consent)
     }
 
     /// Verify the running game's mask and report which process it came from.
@@ -2104,28 +1642,19 @@ mod tests {
         assert_eq!(rows.iter().filter(|row| row.0 == "555").count(), 1);
     }
 
-    #[test]
-    fn steps_reveal_one_at_a_time() {
-        assert_eq!(revealed_steps(0.0, 4), 1);
-        assert_eq!(revealed_steps(0.59, 4), 1);
-        assert_eq!(revealed_steps(0.61, 4), 2);
-        assert_eq!(revealed_steps(10.0, 4), 4);
-        assert_eq!(revealed_steps(0.0, 0), 0);
-    }
-
     #[cfg(windows)]
     #[test]
-    fn automatic_verification_runs_once_per_second() {
+    fn automatic_verification_runs_every_three_seconds() {
         let now = std::time::Instant::now();
 
         assert!(verification_due(None, now));
         assert!(!verification_due(
             Some(now),
-            now + std::time::Duration::from_millis(999)
+            now + std::time::Duration::from_millis(2_999)
         ));
         assert!(verification_due(
             Some(now),
-            now + std::time::Duration::from_secs(1)
+            now + std::time::Duration::from_secs(3)
         ));
     }
 }

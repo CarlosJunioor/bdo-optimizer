@@ -22,6 +22,44 @@ pub(crate) const FRAME_TIME_HEADERS: &[&str] =
 /// Candidate header names for the process-name column.
 pub(crate) const PROCESS_HEADERS: &[&str] = &["Application", "ProcessName", "process"];
 
+/// Candidate header names for the swap-chain column.
+const SWAP_CHAIN_HEADERS: &[&str] = &["SwapChainAddress"];
+
+/// Frame times kept apart per swap chain.
+///
+/// A game can present through more than one swap chain (an embedded browser or a
+/// hidden helper window). Interleaving a chain that presents once a second with
+/// the real one inserts 1000 ms "frames" that wreck every low-percentile metric,
+/// so only the busiest chain counts.
+///
+/// ponytail: a resolution change mid-capture can recreate the swap chain, and
+/// then only the longer part is kept. Join consecutive chains if that matters.
+#[derive(Debug, Default)]
+pub(crate) struct ChainFrames(Vec<(String, Vec<f64>)>);
+
+impl ChainFrames {
+    pub(crate) fn push(&mut self, chain: &str, frame_ms: f64) {
+        match self.0.iter_mut().find(|(name, _)| name == chain) {
+            Some((_, frames)) => frames.push(frame_ms),
+            None => self.0.push((chain.to_string(), vec![frame_ms])),
+        }
+    }
+
+    /// Frames of the chain that presented most (the earliest one on a tie).
+    pub(crate) fn busiest(&self) -> &[f64] {
+        self.0
+            .iter()
+            .rev()
+            .max_by_key(|(_, frames)| frames.len())
+            .map_or(&[], |(_, frames)| frames.as_slice())
+    }
+
+    /// Frames across all chains.
+    pub(crate) fn total(&self) -> usize {
+        self.0.iter().map(|(_, frames)| frames.len()).sum()
+    }
+}
+
 /// Resolved column positions for a PresentMon CSV, found by header **name**.
 ///
 /// This is the single source of truth for "which column holds the frame time and
@@ -34,6 +72,8 @@ pub(crate) struct HeaderLayout {
     pub(crate) frame_time: usize,
     /// Column index of the process-name field, when present.
     pub(crate) process: Option<usize>,
+    /// Column index of the swap-chain field, when present.
+    pub(crate) swap_chain: Option<usize>,
 }
 
 impl HeaderLayout {
@@ -48,6 +88,7 @@ impl HeaderLayout {
         Some(HeaderLayout {
             frame_time,
             process,
+            swap_chain: find_header_idx(fields, SWAP_CHAIN_HEADERS),
         })
     }
 }
@@ -92,13 +133,22 @@ pub(crate) fn parse_frame_time(field: &str) -> Option<f64> {
 /// * [`BenchError::NoFrameData`] if the header was found but no usable rows remained.
 /// * [`BenchError::Csv`] on an underlying reader failure.
 pub fn parse_presentmon_csv(
-    reader: impl Read,
+    mut reader: impl Read,
     process_filter: Option<&str>,
 ) -> Result<Vec<f64>, BenchError> {
+    // A recorder stopped mid-write leaves a cut-off last row, and "16.61" cut to
+    // "1" still parses, as a bogus 1000 FPS frame. Only complete lines count,
+    // the same rule the live reader follows.
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|e| BenchError::Csv(e.to_string()))?;
+    let complete = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+
     let mut rdr = csv::ReaderBuilder::new()
         .has_headers(true)
         .flexible(true) // tolerate rows with differing field counts
-        .from_reader(reader);
+        .from_reader(&bytes[..complete]);
 
     let headers = rdr.headers()?.clone();
 
@@ -107,7 +157,7 @@ pub fn parse_presentmon_csv(
     let ft_idx = layout.frame_time;
     let proc_idx = layout.process;
 
-    let mut frames = Vec::new();
+    let mut frames = ChainFrames::default();
     let mut record = csv::StringRecord::new();
     loop {
         match rdr.read_record(&mut record) {
@@ -134,14 +184,16 @@ pub fn parse_presentmon_csv(
 
         // Frame time: skip blanks / non-numeric / non-positive silently.
         if let Some(v) = record.get(ft_idx).and_then(parse_frame_time) {
-            frames.push(v);
+            let chain = layout.swap_chain.and_then(|i| record.get(i));
+            frames.push(chain.unwrap_or_default().trim(), v);
         }
     }
 
+    let frames = frames.busiest();
     if frames.is_empty() {
         return Err(BenchError::NoFrameData);
     }
-    Ok(frames)
+    Ok(frames.to_vec())
 }
 
 #[cfg(test)]
@@ -188,6 +240,25 @@ mod tests {
         assert_eq!(parse_frame_time("60001"), None);
         assert_eq!(parse_frame_time("60000"), Some(60_000.0));
         assert_eq!(parse_frame_time("16.6"), Some(16.6));
+    }
+
+    #[test]
+    fn a_second_swap_chain_does_not_pollute_the_frame_times() {
+        let csv = "Application,SwapChainAddress,MsBetweenPresents\n\
+                   Game.exe,0xA,1000.0\n\
+                   Game.exe,0xB,16.6\n\
+                   Game.exe,0xA,1000.0\n\
+                   Game.exe,0xB,16.7\n\
+                   Game.exe,0xB,16.8\n";
+        let frames = parse_presentmon_csv(csv.as_bytes(), None).unwrap();
+        assert_eq!(frames, vec![16.6, 16.7, 16.8]);
+    }
+
+    #[test]
+    fn a_cut_off_last_row_is_not_a_frame() {
+        let csv = "MsBetweenPresents\n16.6\n16.7\n1";
+        let frames = parse_presentmon_csv(csv.as_bytes(), None).unwrap();
+        assert_eq!(frames, vec![16.6, 16.7]);
     }
 
     #[test]

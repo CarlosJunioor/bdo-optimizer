@@ -147,8 +147,9 @@ mod imp {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegQueryValueExW, RegSetValueExW, HKEY,
-        HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+        RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE,
+        REG_SZ,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -180,9 +181,33 @@ mod imp {
         Ok(key)
     }
 
+    /// Open the key for reading only; `None` when it does not exist. The status
+    /// check runs on its own, and a check must never write.
+    fn open_dx_key_readonly() -> Result<Option<HKEY>, String> {
+        let path = wide(DX_KEY);
+        let mut key = HKEY::default();
+        // SAFETY: as in `open_dx_key`.
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(path.as_ptr()),
+                None,
+                KEY_READ,
+                &mut key,
+            )
+        };
+        match status {
+            ERROR_SUCCESS => Ok(Some(key)),
+            ERROR_FILE_NOT_FOUND => Ok(None),
+            _ => Err(format!("could not open HKCU\\{DX_KEY}: {status:?}")),
+        }
+    }
+
     /// Read `DirectXUserGlobalSettings`, distinguishing absent from empty.
     pub fn read_dx_settings() -> Result<Previous, String> {
-        let key = open_dx_key()?;
+        let Some(key) = open_dx_key_readonly()? else {
+            return Ok(Previous::Absent);
+        };
         let name = wide(DX_VALUE);
         let mut size = 0u32;
         // SAFETY: querying the size first with a null buffer is the documented
@@ -274,31 +299,136 @@ mod imp {
     /// The name Windows gives this setting, for user-facing messages.
     pub const WINDOWED_OPT_LABEL: &str = "Optimizations for windowed games";
 
-    /// Where the undo record lives, beside the saved benchmark sessions.
-    fn undo_record_path() -> Option<std::path::PathBuf> {
-        bdo_bench::SessionStore::default_store()
-            .ok()
-            .map(|s| s.dir().join("windowed-optimizations-undo.txt"))
+    /// Read-only: is the setting already on for this user?
+    pub fn windowed_optimizations_enabled() -> Result<bool, String> {
+        Ok(match read_dx_settings()? {
+            Previous::Absent => false,
+            Previous::Was(text) => super::dx_setting_is_on(&text, SWAP_EFFECT_UPGRADE),
+        })
     }
 
-    /// Write a file without following a reparse point planted at its path.
+    /// The undo record's file name, beside the saved benchmark sessions.
+    const UNDO_RECORD_NAME: &str = "windowed-optimizations-undo.txt";
+
+    /// How the trusted root is named when a refusal has to be explained.
+    const ROOT_LABEL: &str = "the app data folder";
+
+    /// Where the undo record lives, and the trusted root it must stay inside.
     ///
-    /// This record sits at a predictable name under the per-user data
-    /// directory, and the app may be elevated. `std::fs::write` follows a link,
-    /// so one planted here would be followed with the administrator token.
-    fn write_no_follow(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    /// Every folder between the record and the roaming application-data
+    /// directory is created by this app inside a tree the invoking user owns, so
+    /// any of them can be swapped for a directory junction — which needs no
+    /// privilege at all on NTFS. The roaming directory itself is the highest
+    /// thing on that path that always exists and is not ours to create, which is
+    /// what makes it the useful root: an elevated write that provably stays
+    /// inside it can only land where the unelevated user could already write
+    /// anyway, and that is the whole of the escalation being guarded against.
+    fn undo_record_target() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let root = directories::BaseDirs::new()?.data_dir().to_path_buf();
+        let path = bdo_bench::SessionStore::default_store()
+            .ok()?
+            .dir()
+            .join(UNDO_RECORD_NAME);
+        Some((root, path))
+    }
+
+    /// Create the record's folder without ever creating *through* a link.
+    ///
+    /// `create_dir_all` walks the pathname and follows whatever it finds, so a
+    /// junction planted on any component would have the rest of the chain
+    /// materialised wherever it points — by a process that may be elevated. So
+    /// the part of the chain that already exists is pinned and
+    /// containment-checked first, and each missing component is then created
+    /// under that *canonical*, pinned path and pinned in turn: a directory
+    /// swapped in behind our back is caught rather than built upon.
+    fn create_record_dir(root: &std::path::Path, dir: &std::path::Path) -> Result<(), String> {
+        // The deepest ancestor that already exists, and what is missing below it.
+        let mut missing: Vec<std::ffi::OsString> = Vec::new();
+        let mut existing = dir.to_path_buf();
+        while !existing.is_dir() {
+            let unusable = || format!("{} is not a usable folder", dir.display());
+            let name = existing.file_name().ok_or_else(unusable)?.to_os_string();
+            existing = existing.parent().ok_or_else(unusable)?.to_path_buf();
+            missing.push(name);
+        }
+        if missing.is_empty() {
+            return Ok(()); // the whole chain is already there
+        }
+        let (_pinned, mut current) = crate::gameconfig::pin_dir_chain(root, &existing, ROOT_LABEL)?;
+        // Each new directory is held for the rest of the walk, so nothing built
+        // on top of it can be redirected by renaming or relinking it afterwards.
+        let mut pins = Vec::new();
+        for name in missing.iter().rev() {
+            current.push(name);
+            match std::fs::create_dir(&current) {
+                Ok(()) => {}
+                // Someone got there first; the pin below is what decides whether
+                // what they left behind is a directory or a link.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("could not create {}: {e}", current.display())),
+            }
+            pins.push(crate::gameconfig::pin_dir(&current)?);
+        }
+        Ok(())
+    }
+
+    /// Write the undo record without following a link anywhere on its path, and
+    /// without ever replacing a record that is already there.
+    ///
+    /// This record sits at a predictable name under the per-user data directory
+    /// and the app may be elevated, so both halves matter.
+    /// `FILE_FLAG_OPEN_REPARSE_POINT` keeps the final open off a link planted at
+    /// the name itself — but that flag covers the *final component only*, and
+    /// every directory above it is still traversed normally. The pinned,
+    /// containment-checked chain is what stops a junction on one of those
+    /// directories from sending the write (and the truncation that comes with
+    /// it) somewhere else entirely.
+    ///
+    /// `create_new` is also what decides whether a record already exists: asking
+    /// first and writing second is two operations, and the answer can stop being
+    /// true in between. "Already there" therefore means the create was refused —
+    /// the same decision the old existence check was reaching for, made by the
+    /// open itself so it cannot be raced.
+    fn write_undo_record(
+        root: &std::path::Path,
+        path: &std::path::Path,
+        text: &str,
+    ) -> Result<(), String> {
         use std::io::Write;
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-        let mut file = std::fs::OpenOptions::new()
+        let parent = path
+            .parent()
+            .ok_or_else(|| "the undo record has no folder".to_string())?;
+        create_record_dir(root, parent)?;
+        // `_pinned` holds the whole directory chain for the duration of the
+        // write, and `target` is the canonical path, so the pathname that was
+        // checked is never re-traversed to do the work.
+        let (_pinned, target) = crate::gameconfig::pin_chain(root, path, ROOT_LABEL)?;
+        let mut file = match std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
+            .open(&target)
+        {
+            Ok(file) => file,
+            // A record already exists, and the oldest one is the one that
+            // describes the user's real original state: leave it alone.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        };
+        if let Err(e) = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            // Creating exclusively means every later attempt would take a
+            // half-written record for a good one, so it does not get to survive.
+            let _ = std::fs::remove_file(&target);
+            return Err(e.to_string());
+        }
+        Ok(())
     }
 
     /// Serialise apply and restore of this setting across processes: both are
@@ -328,20 +458,17 @@ mod imp {
         // the record is the only thing that makes it so — writing the registry
         // first and discovering afterwards that the original state was never
         // saved leaves the user with a change they cannot undo.
-        let Some(path) = undo_record_path() else {
+        let Some((root, path)) = undo_record_target() else {
             return Err(
                 "the app data folder could not be located, so the original value could not be \
                  saved for undo — leaving this setting alone"
                     .to_string(),
             );
         };
-        if !path.exists() {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            write_no_follow(&path, &previous.encode())
-                .map_err(|e| format!("could not save the undo record: {e}"))?;
-        }
+        // Writes only when there is no record yet; see [`write_undo_record`],
+        // which makes that decision atomically rather than by looking first.
+        write_undo_record(&root, &path, &previous.encode())
+            .map_err(|e| format!("could not save the undo record: {e}"))?;
         let merged = super::merge_dx_setting(&current, SWAP_EFFECT_UPGRADE, "1");
         write_dx_settings(&Previous::Was(merged))?;
         Ok(true)
@@ -351,10 +478,27 @@ mod imp {
     /// value exactly as it stands today.
     pub fn restore_windowed_optimizations() -> Result<bool, String> {
         let _serialised = windowed_lock()?;
-        let Some(path) = undo_record_path() else {
+        let Some((root, path)) = undo_record_target() else {
             return Err("no place to look for an undo record".to_string());
         };
-        let text = match std::fs::read_to_string(&path) {
+        // No folder, no record: nothing was ever changed here. Answered before
+        // the pinning below so that an absent folder still reads as "nothing to
+        // undo" rather than as a refusal.
+        if !path.parent().is_some_and(|p| p.is_dir()) {
+            return Ok(false);
+        }
+        // Reading and deleting need the same protection the write does: the
+        // junction that could redirect the write redirects a plain
+        // `read_to_string` and a plain `remove_file` just as easily, and neither
+        // carried any. One pin covers both, and both act on the canonical path.
+        let (_pinned, target) =
+            crate::gameconfig::pin_chain(&root, &path, ROOT_LABEL).map_err(|e| {
+                format!(
+                    "the undo record at {} could not be read ({e}) — leaving the setting alone",
+                    path.display()
+                )
+            })?;
+        let text = match std::fs::read_to_string(&target) {
             Ok(text) => text,
             // Only a missing record means "we never changed anything". A
             // sharing violation or an I/O error is not that, and reporting it
@@ -389,8 +533,160 @@ mod imp {
             Previous::Was(merged)
         };
         write_dx_settings(&restored)?;
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&target);
         Ok(true)
+    }
+
+    /// The undo record's path handling. Windows-only by construction: the whole
+    /// module is, and so is the junction these tests are about.
+    #[cfg(test)]
+    mod record_tests {
+        use super::*;
+        use std::path::{Path, PathBuf};
+
+        /// A junction needs no privilege to create, which is exactly why it is
+        /// the threat here. Returns false where the harness cannot make one, so
+        /// a restricted environment skips rather than fails.
+        fn junction(link: &Path, target: &Path) -> bool {
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        }
+
+        fn temp_root(tag: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "bdo-undo-{tag}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn drop_junction(link: &Path) {
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "rmdir"])
+                .arg(link)
+                .output();
+        }
+
+        /// The ordinary case: the folder chain is created, the record lands in
+        /// it, and a second call leaves the first record — the one describing
+        /// the user's real original state — exactly as it was.
+        #[test]
+        fn a_record_is_written_once_and_then_left_alone() {
+            let root = temp_root("write");
+            let path = root
+                .join("bdo-optimizer")
+                .join("bdo-optimizer")
+                .join("data")
+                .join("sessions")
+                .join(UNDO_RECORD_NAME);
+
+            write_undo_record(&root, &path, "was:first").expect("first write");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "was:first");
+
+            write_undo_record(&root, &path, "was:second").expect("second write");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "was:first",
+                "an existing record must never be replaced"
+            );
+
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// A junction on the record's *parent* — the case a leaf-only
+        /// `FILE_FLAG_OPEN_REPARSE_POINT` never covered, since intermediate
+        /// components are traversed normally — must not redirect the write, the
+        /// read, or the delete.
+        #[test]
+        fn a_junction_on_the_parent_cannot_redirect_the_record() {
+            let root = temp_root("junction");
+            let outside = temp_root("junction-out");
+            let data = root
+                .join("bdo-optimizer")
+                .join("bdo-optimizer")
+                .join("data");
+            std::fs::create_dir_all(&data).unwrap();
+            let sessions = data.join("sessions");
+            if !junction(&sessions, &outside) {
+                let _ = std::fs::remove_dir_all(&root);
+                let _ = std::fs::remove_dir_all(&outside);
+                return; // junctions unavailable here; nothing to assert
+            }
+
+            let path = sessions.join(UNDO_RECORD_NAME);
+            let refused = write_undo_record(&root, &path, "was:attacker-chosen")
+                .expect_err("the write followed a junction out of the root");
+            assert!(refused.contains("outside"), "unexpected error: {refused}");
+            assert!(
+                !outside.join(UNDO_RECORD_NAME).exists(),
+                "the elevated write landed outside the root"
+            );
+            // The read and the delete go through the same gate, so refusing it
+            // here is what protects them too.
+            assert!(
+                crate::gameconfig::pin_chain(&root, &path, ROOT_LABEL).is_err(),
+                "reading and deleting would still follow the junction"
+            );
+
+            drop_junction(&sessions);
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::remove_dir_all(&outside);
+        }
+
+        /// And the folders themselves are not created through a junction: the
+        /// old `create_dir_all` would have materialised the tail of the chain
+        /// wherever the link pointed.
+        #[test]
+        fn folders_are_not_created_through_a_junction() {
+            let root = temp_root("mkdir");
+            let outside = temp_root("mkdir-out");
+            let app = root.join("bdo-optimizer").join("bdo-optimizer");
+            std::fs::create_dir_all(&app).unwrap();
+            let data = app.join("data");
+            if !junction(&data, &outside) {
+                let _ = std::fs::remove_dir_all(&root);
+                let _ = std::fs::remove_dir_all(&outside);
+                return; // junctions unavailable here; nothing to assert
+            }
+
+            let path = data.join("sessions").join(UNDO_RECORD_NAME);
+            assert!(
+                write_undo_record(&root, &path, "was:x").is_err(),
+                "the chain was built through a junction"
+            );
+            assert!(
+                !outside.join("sessions").exists(),
+                "a folder was created outside the root"
+            );
+
+            drop_junction(&data);
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::remove_dir_all(&outside);
+        }
+
+        /// The containment check is only useful if the real record really does
+        /// live under the real root — otherwise every write would be refused on
+        /// a user's machine rather than on an attacker's.
+        #[test]
+        fn the_real_record_lives_under_the_real_root() {
+            let Some((root, path)) = undo_record_target() else {
+                return; // no data directory on this machine; nothing to check
+            };
+            assert!(
+                path.starts_with(&root),
+                "{} is not under {}",
+                path.display(),
+                root.display()
+            );
+        }
     }
 }
 

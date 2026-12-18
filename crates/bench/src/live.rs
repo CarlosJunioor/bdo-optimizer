@@ -25,7 +25,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use crate::csv_parse::{parse_frame_time, HeaderLayout};
+use crate::csv_parse::{parse_frame_time, ChainFrames, HeaderLayout};
 use crate::error::BenchError;
 use crate::metrics::current_fps;
 
@@ -57,8 +57,8 @@ pub struct LiveReader {
     partial: String,
     /// Resolved column layout, once a header row has been seen.
     layout: Option<HeaderLayout>,
-    /// All accepted frame times so far, in file order.
-    frames: Vec<f64>,
+    /// All accepted frame times so far, in file order per swap chain.
+    frames: ChainFrames,
 }
 
 impl LiveReader {
@@ -72,7 +72,7 @@ impl LiveReader {
             offset: 0,
             partial: String::new(),
             layout: None,
-            frames: Vec::new(),
+            frames: ChainFrames::default(),
         }
     }
 
@@ -98,7 +98,7 @@ impl LiveReader {
             self.offset = 0;
             self.partial.clear();
             self.layout = None;
-            self.frames.clear();
+            self.frames = ChainFrames::default();
         }
         file.seek(SeekFrom::Start(self.offset))
             .map_err(|e| BenchError::Io(e.to_string()))?;
@@ -116,13 +116,13 @@ impl LiveReader {
         // that happens to straddle the current end-of-file between two polls.
         self.partial.push_str(&String::from_utf8_lossy(&bytes));
 
-        let before = self.frames.len();
+        let before = self.frames.total();
         while let Some(nl) = self.partial.find('\n') {
             // Drain the completed line (including the '\n') out of the buffer.
             let line: String = self.partial.drain(..=nl).collect();
             self.process_line(line.trim_end_matches(['\r', '\n']));
         }
-        Ok(self.frames.len() - before)
+        Ok(self.frames.total() - before)
     }
 
     /// Parse one complete line: resolve the header if we have not yet, else treat
@@ -157,28 +157,30 @@ impl LiveReader {
         }
 
         if let Some(v) = fields.get(layout.frame_time).and_then(parse_frame_time) {
-            self.frames.push(v);
+            let chain = layout.swap_chain.and_then(|i| fields.get(i));
+            self.frames.push(chain.unwrap_or_default().trim(), v);
         }
     }
 
-    /// The full accumulated frame-time series so far (milliseconds), in file order.
+    /// The accumulated frame-time series so far (milliseconds), in file order, from
+    /// the busiest swap chain.
     ///
     /// Cheap to hand to [`Metrics::from_frame_times`](crate::metrics::Metrics::from_frame_times)
     /// each UI tick — a sort over a few hundred-thousand frames per second is fine.
     pub fn frames(&self) -> &[f64] {
-        &self.frames
+        self.frames.busiest()
     }
 
     /// Smoothed current FPS over the last [`CURRENT_FPS_WINDOW`] frames.
     pub fn current_fps(&self) -> f64 {
-        current_fps(&self.frames, CURRENT_FPS_WINDOW)
+        current_fps(self.frames(), CURRENT_FPS_WINDOW)
     }
 
     /// A copy-cheap [`LiveStats`] snapshot (frame count + current FPS).
     pub fn stats(&self) -> LiveStats {
         LiveStats {
             current_fps: self.current_fps(),
-            frame_count: self.frames.len(),
+            frame_count: self.frames().len(),
         }
     }
 

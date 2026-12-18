@@ -170,6 +170,19 @@ fn apply_x3d_topology(rec: &mut Recommendation, cpu: &CpuInfo) {
                 }
             }
         }
+        // Both CCDs carry V-Cache (9950X3D2): nothing to pick between, and one
+        // CCD is still the right scope.
+        None if cpu.l3_domains.len() == 2
+            && cpu
+                .l3_domains
+                .iter()
+                .all(|d| d.size_bytes >= 64 * 1024 * 1024) =>
+        {
+            rec.topology_confirmed = Some(true);
+            rec.explanation.push_str(
+                " Both CCDs report V-Cache, so either one is suitable; this mask keeps BDO on one.",
+            );
+        }
         None => {
             rec.topology_confirmed = Some(false);
             rec.explanation.push_str(
@@ -227,7 +240,14 @@ fn match_amd(m: &str, cpu: &CpuInfo) -> Option<(Recommendation, bool)> {
     }
 
     // --- Ryzen 9 non-X3D, 16-core / 2 CCD ---
-    if m.contains("3950X") || m.contains("5950X") || m.contains("7950X") || m.contains("9950X") {
+    // "5900XT" is a 16-core part and must be caught before the 12-core "5900X"
+    // arm, whose mask would straddle its two CCDs.
+    if m.contains("3950X")
+        || m.contains("5950X")
+        || m.contains("5900XT")
+        || m.contains("7950X")
+        || m.contains("9950X")
+    {
         return Some((
             Recommendation::from_mask(
                 "5550000",
@@ -302,7 +322,7 @@ fn match_amd(m: &str, cpu: &CpuInfo) -> Option<(Recommendation, bool)> {
         return Some((
             Recommendation::from_mask(
                 "540",
-                "Ryzen 5 (Zen/Zen+) 6-core (2 CCX): guide mask spanning both CCX.",
+                "Ryzen 5 (Zen/Zen+) 6-core (2 CCX): guide mask targeting the second CCX.",
                 &[],
             ),
             false,
@@ -337,6 +357,17 @@ fn match_amd(m: &str, cpu: &CpuInfo) -> Option<(Recommendation, bool)> {
 /// SMT layout. Hybrid (P + E) parts and anything else the guide does not cover
 /// return `None` and derive from topology instead.
 fn match_intel(cpu: &CpuInfo) -> Option<(Recommendation, bool)> {
+    // Newer hybrids dropped HyperThreading (Lunar Lake 4P+4E, Core Ultra 3 205),
+    // so their counts look like an i7-9700K's. Only the reported efficiency
+    // classes tell them apart; counting alone put BDO on every E-core.
+    if cpu
+        .cores
+        .iter()
+        .any(|c| c.efficiency_class != cpu.cores[0].efficiency_class)
+    {
+        return None;
+    }
+
     let p = cpu.physical_cores;
     let l = cpu.logical_cores;
 
@@ -451,6 +482,16 @@ fn derive_from_topology(cpu: &CpuInfo) -> Option<Recommendation> {
                 .iter()
                 .filter(|c| c.efficiency_class == max)
                 .collect();
+            // Laptop parts carry 2 or 4 fast cores (i3-1215U, Ultra 7 258V,
+            // Ryzen Z1). That is too few for the game on their own, so Windows
+            // keeps scheduling across all of them.
+            if fast.len() < 6 {
+                return Some(Recommendation::no_change(&format!(
+                    "Hybrid CPU with only {} performance cores: too few to run BDO on \
+                     alone, so Windows keeps choosing the cores. No change needed.",
+                    fast.len()
+                )));
+            }
             let one_each: Vec<usize> = {
                 let mut v: Vec<usize> = fast
                     .iter()
@@ -521,9 +562,12 @@ fn derive_from_topology(cpu: &CpuInfo) -> Option<Recommendation> {
     // enough. Zen 1/+/2 report 2-4 small CCX domains (a Ryzen 3600 is two
     // 3-core CCXs); pinning a modern game to one of those starves it, and the
     // guide's own masks for such parts span every physical core instead. ---
+    // Largest cache first, not most threads: on Strix Point the bigger thread
+    // count belongs to the slower, smaller-cache Zen 5c cluster.
     if cpu.l3_domains.len() >= 2 {
         let ccd = cpu.l3_domains.iter().max_by_key(|d| {
             (
+                d.size_bytes,
                 d.logical_cores.len(),
                 std::cmp::Reverse(d.logical_cores.first().copied()),
             )
@@ -649,6 +693,63 @@ mod tests {
             size_bytes: size_mb * 1024 * 1024,
             logical_cores: cores,
         }
+    }
+
+    #[test]
+    fn eight_core_hybrid_is_not_mistaken_for_a_9700k() {
+        let mut c = cpu("Intel(R) Core(TM) Ultra 7 258V", 8, 8);
+        c.cores = topo(&[(4, 1, false), (4, 0, false)]);
+        assert_eq!(recommend(&c).mask_hex, None);
+        // A real i7-9700K, all one class, keeps the guide's mask.
+        let mut c = cpu("Intel(R) Core(TM) i7-9700K CPU", 8, 8);
+        c.cores = topo(&[(8, 0, false)]);
+        assert_eq!(recommend(&c).mask_hex.as_deref(), Some("FC"));
+    }
+
+    #[test]
+    fn hybrids_with_few_performance_cores_are_left_alone() {
+        for (model, blocks) in [
+            ("Intel(R) Core(TM) i3-1215U", [(2, 1, true), (4, 0, false)]),
+            ("Intel(R) Core(TM) i5-1240P", [(4, 1, true), (8, 0, false)]),
+            (
+                "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+                [(4, 1, true), (8, 0, true)],
+            ),
+        ] {
+            let cores = topo(&blocks);
+            let logical = cores.iter().map(|core| core.logical_cores.len()).sum();
+            let mut c = cpu(model, cores.len(), logical);
+            c.cores = cores;
+            assert_eq!(recommend(&c).mask_hex, None, "{model}");
+        }
+    }
+
+    #[test]
+    fn ryzen_5900xt_stays_on_one_ccd() {
+        let mut c = cpu("AMD Ryzen 9 5900XT 16-Core Processor", 16, 32);
+        c.l3_domains = vec![dom(32, (0..16).collect()), dom(32, (16..32).collect())];
+        let rec = recommend(&c);
+        assert!(rec.cores.iter().all(|&core| core >= 16), "{:?}", rec.cores);
+        // The 12-core 5900X is unchanged.
+        let rec = recommend(&cpu("AMD Ryzen 9 5900X 12-Core Processor", 12, 24));
+        assert_eq!(rec.mask_hex.as_deref(), Some("555000"));
+    }
+
+    #[test]
+    fn strix_point_is_not_pinned_to_the_compact_core_cluster() {
+        let mut c = cpu("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", 12, 24);
+        c.cores = topo(&[(12, 0, true)]);
+        c.l3_domains = vec![dom(16, (0..8).collect()), dom(8, (8..24).collect())];
+        assert!(recommend(&c).cores.contains(&0));
+    }
+
+    #[test]
+    fn dual_vcache_is_confirmed_rather_than_reported_missing() {
+        let mut c = cpu("AMD Ryzen 9 9950X3D2 16-Core Processor", 16, 32);
+        c.l3_domains = vec![dom(96, (0..16).collect()), dom(96, (16..32).collect())];
+        let rec = recommend(&c);
+        assert_eq!(rec.mask_hex.as_deref(), Some("5555"));
+        assert_eq!(rec.topology_confirmed, Some(true));
     }
 
     #[test]

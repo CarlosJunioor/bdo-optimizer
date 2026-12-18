@@ -7,7 +7,8 @@
 //! [`LaunchError::UnsupportedPlatform`].
 
 use crate::common::{
-    desktop_file_content, generate_taskset_command, mask_to_cores, validate_mask, LaunchMethod,
+    desktop_file_content, generate_taskset_command, mask_to_cores, validate_mask, ElevationConsent,
+    LaunchMethod,
 };
 use crate::error::LaunchError;
 use crate::ShortcutOptions;
@@ -18,11 +19,13 @@ use std::process::Command;
 ///
 /// BDO itself does not run on Linux; this treats the launcher path as a generic
 /// executable and pins it. Returns [`LaunchMethod::Direct`] with the spawned
-/// child's PID (Linux needs no elevation, so there is no elevated-shell path).
+/// child's PID (Linux needs no elevation, so there is no elevated-shell path,
+/// and `_consent` — which exists for the Windows elevation gate — is unused).
 pub fn launch_with_affinity(
     launcher_path: &Path,
     mask: u64,
     _steam: bool,
+    _consent: ElevationConsent,
 ) -> Result<LaunchMethod, LaunchError> {
     validate_mask(mask, None)?;
     if !launcher_path.exists() {

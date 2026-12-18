@@ -50,6 +50,9 @@ pub struct Session {
     pub cpu: String,
     /// GPU model string.
     pub gpu: String,
+    /// Graphics driver version, so a driver update can be judged by its FPS.
+    #[serde(default)]
+    pub gpu_driver: Option<String>,
     /// Raw per-frame times in milliseconds — the source of truth.
     pub frames_ms: Vec<f64>,
     /// PresentMon version that produced the capture, if known.
@@ -84,6 +87,7 @@ impl Session {
             observed_affinity_mask: None,
             cpu: cpu.into(),
             gpu: gpu.into(),
+            gpu_driver: None,
             frames_ms,
             presentmon_version: None,
             stored_stem: None,
@@ -341,6 +345,7 @@ mod tests {
             observed_affinity_mask: Some("555".to_string()),
             cpu: "Ryzen 9 7900X3D".to_string(),
             gpu: "RTX 4080".to_string(),
+            gpu_driver: Some("621.47".to_string()),
             frames_ms: vec![16.6, 16.9, 17.0, 16.7],
             presentmon_version: Some("2.5.0".to_string()),
             stored_stem: None,

@@ -43,11 +43,15 @@ jobs:
           }
           "tag and version agree on $version"
 
+      # --locked builds exactly what Cargo.lock pins. Without it a manifest that
+      # has drifted from the lock re-resolves silently, so the binary the
+      # in-app updater installs could contain dependency versions nobody
+      # reviewed. A divergence should fail the release, not be papered over.
       - name: Test
-        run: cargo test --workspace --release
+        run: cargo test --workspace --release --locked
 
       - name: Build
-        run: cargo build --release -p bdo-optimizer
+        run: cargo build --release --locked -p bdo-optimizer
 
       # PresentMon.exe MUST sit next to bdo-optimizer.exe — the app only looks
       # beside itself (and at vendor/ in dev builds). A bare .exe download would
@@ -81,6 +85,7 @@ jobs:
         env:
           TAG: ${{ steps.package.outputs.tag }}
           SHA256: ${{ steps.package.outputs.sha256 }}
+          REPO: ${{ github.repository }}
         run: |
           @'
           ## What's new in __TAG__
@@ -103,13 +108,22 @@ jobs:
           - SmartScreen warning on first run? The build is unsigned: click *More info* -> *Run anyway*.
 
           <details>
-          <summary>Checksum &amp; licenses</summary>
+          <summary>Checksum, provenance &amp; licenses</summary>
 
           SHA256: `__SHA256__`
 
-          Verify with `Get-FileHash <zip> -Algorithm SHA256`. Bundled PresentMon (Intel, MIT) and NVIDIA Profile Inspector (Orbmu2k, MIT) — licenses are in the zip.
+          `Get-FileHash <zip> -Algorithm SHA256` tells you the download arrived
+          intact — it catches a corrupted or truncated file, not tampering,
+          because this checksum is published alongside the zip it covers.
+
+          To check the zip really was built by this repository's release
+          workflow, verify its build provenance:
+
+          `gh attestation verify <zip> --repo __REPO__`
+
+          Bundled PresentMon (Intel, MIT) and NVIDIA Profile Inspector (Orbmu2k, MIT) — licenses are in the zip.
           </details>
-          '@ -replace '__SHA256__', $env:SHA256 -replace '__TAG__', $env:TAG | Out-File -Encoding utf8 notes.md
+          '@ -replace '__SHA256__', $env:SHA256 -replace '__TAG__', $env:TAG -replace '__REPO__', $env:REPO | Out-File -Encoding utf8 notes.md
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -121,17 +135,38 @@ jobs:
 
   # Separated from `build` so the release-write token is never present while
   # compiling, testing, or running the toolchain action — the steps that execute
-  # by far the most third-party code.
+  # by far the most third-party code. Provenance is signed here for the same
+  # reason: signing from `build` would leave the power to sign anything at all,
+  # under this repository's identity, sitting next to 456 crates' build scripts.
   publish:
     needs: build
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Only the attestation step below needs these: `id-token` for the
+      # short-lived OIDC token Sigstore signs with, `attestations` to record the
+      # result. Neither can touch code or releases.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-package
+
+      # The .sha256 beside the zip only proves the download was not mangled in
+      # transit: it is minted next to the zip and travels with it, so anything
+      # that can replace one can replace the other. This records who built the
+      # zip, from which commit and which workflow, signed by Sigstore with a
+      # certificate tied to this run — a claim nobody downstream can forge. Free
+      # on public repositories; users check it with `gh attestation verify`.
+      # No `if:` needed: the job itself only runs for tags, so a manual dev run
+      # still produces its zip without touching the attestations API.
+      - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4
+        with:
+          # download-artifact unpacks into the workspace root, so the zip is
+          # here under the same bare name `gh release create` uploads below.
+          subject-path: ${{ needs.build.outputs.zip }}
 
       - name: Publish release
         env:

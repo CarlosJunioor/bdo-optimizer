@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BDO Optimizer: 2026 UI mockup</title>
+<meta name="claude:search" content="Clickable design mockup of a dark Windows desktop app that optimizes Black Desert Online. Switch scenarios and graphics cards to see which settings are on, which turned off and need reapplying, a before and after FPS test, benchmarks, activity history and settings. Sample data only.">
+<style>
+/* Fonts ship with Windows, so nothing is embedded. The app would load segoeui.ttf + seguisb.ttf, or bahnschrift.ttf. */
+:root{--ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;--num:Consolas,monospace;
+
+  --bg:#15181D; --rail:#111418; --surface:#1C2027; --raised:#252A33; --line:#2C323C; --line-strong:#3A414D;
+  --text:#ECEEF2; --text-2:#AEB5C0; --text-3:#9199A6;
+  --accent:#E2AA4E; --on-accent:#1A1408;
+  --on:#62C48F; --on-bg:#1B2A22; --on-line:#2E4A3A;
+  --warn:#E8BC55; --warn-bg:#2A2418; --warn-line:#5A4A22;
+  --err:#F2786F; --err-bg:#2D1D1C;
+  --off:#98A1AF; --info:#7FA8E8; --info-line:#34486A; --focus:#8DB4FF;
+  --t-xs:12px; --t-s:13px; --t-m:14.5px; --t-l:17px; --t-xl:22px; --t-num:28px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0B0D10;color:var(--text);font-family:var(--ui);font-size:var(--t-m);line-height:1.45;font-synthesis:none}
+button,input,select{font:inherit;color:inherit}
+.mono{font-family:var(--num);font-size:13px}
+
+/* ---------- mockup-only controls (not part of the app) ---------- */
+.mock-bar{max-width:1140px;margin:16px auto 10px;padding:10px 14px;border:1px dashed #3A414D;border-radius:8px;color:#AEB5C0;font-size:13px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.mock-bar b{font-weight:400;color:#ECEEF2}
+.mock-bar label{display:flex;gap:6px;align-items:center}
+.mock-bar select{background:#1C2027;border:1px solid #3A414D;border-radius:6px;padding:3px 6px}
+.mock-note{max-width:1100px;margin:12px auto 24px;color:#9199A6;font-size:12px}
+
+/* ---------- app window ---------- */
+.win{width:1100px;height:720px;margin:0 auto;display:flex;background:var(--bg);border:1px solid #2C323C;border-radius:8px;overflow:hidden;position:relative}
+.win.min{width:820px;height:560px}
+.rail{width:208px;flex:0 0 208px;background:var(--rail);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 10px 14px}
+.win.min .rail{width:172px;flex-basis:172px}
+.brand{font-size:var(--t-l);padding:0 10px 18px;color:var(--text)}
+.brand small{display:block;font-size:var(--t-xs);color:var(--text-3)}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav button{all:unset;display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:6px;color:var(--text-2);cursor:pointer;font-size:var(--t-m)}
+.nav button svg{flex:0 0 18px;color:var(--text-3)}
+.nav button:hover{background:var(--surface);color:var(--text)}
+.nav button[aria-current="page"]{background:var(--raised);color:var(--text)}
+.nav button[aria-current="page"] svg{color:var(--accent)}
+.nav .count{margin-left:auto;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--warn);color:#1A1408;font-size:var(--t-xs);display:grid;place-items:center}
+.rail-foot{margin-top:auto;padding:12px 10px 0;border-top:1px solid var(--line);font-size:var(--t-xs);color:var(--text-3);display:flex;flex-direction:column;gap:6px}
+.rail-foot .upd{color:var(--text-2)}
+.rail-foot button{all:unset;cursor:pointer;color:var(--accent)}
+
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.top{height:48px;flex:0 0 48px;display:flex;align-items:center;gap:16px;padding:0 24px;border-bottom:1px solid var(--line);font-size:var(--t-s);color:var(--text-2);white-space:nowrap;overflow:hidden}
+.win.min .top{padding:0 16px;gap:12px}
+.win.min .top .hide-min{display:none}
+.top .grow{flex:1}
+.chip{display:inline-flex;align-items:center;gap:7px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--off);flex:0 0 8px;display:inline-block}
+.dot.on{background:var(--on)} .dot.warn{background:var(--warn)} .dot.err{background:var(--err)}
+.link{all:unset;cursor:pointer;color:var(--accent);font-size:var(--t-s)}
+.link:hover{text-decoration:underline}
+.scroll{flex:1;overflow:auto;padding:22px 24px 40px}
+.win.min .scroll{padding:16px 16px 32px}
+.screen{display:none;max-width:860px}
+.screen.on{display:block}
+h1{font-size:var(--t-xl);font-weight:400;margin-bottom:4px}
+.lede{color:var(--text-2);margin-bottom:18px;max-width:64ch}
+h2{font-size:var(--t-l);font-weight:400;margin:26px 0 10px}
+h3{font-size:var(--t-m);font-weight:400;color:var(--text-2);margin:18px 0 6px}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:6px}
+
+/* buttons */
+.btn{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:8px;height:34px;padding:0 14px;border-radius:6px;background:var(--raised);border:1px solid var(--line-strong);color:var(--text);cursor:pointer;font-size:var(--t-s);white-space:nowrap}
+.btn:hover{background:#2D333D}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.primary:hover{background:#ECB65C}
+.btn.quiet{background:transparent;border-color:transparent;color:var(--text-2)}
+.btn.quiet:hover{background:var(--raised);color:var(--text)}
+.btn[disabled]{background:var(--surface);border-color:var(--line);color:var(--text-3);cursor:not-allowed}
+.btn:focus-visible{outline:2px solid var(--focus)}
+
+/* switch */
+.switch{all:unset;width:40px;height:22px;border-radius:11px;background:#3A414D;position:relative;cursor:pointer;flex:0 0 40px}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#C9CED6;transition:left .12s}
+.switch[aria-checked="true"]{background:var(--on)}
+.switch[aria-checked="true"]::after{left:21px;background:#10241A}
+@media (prefers-reduced-motion:reduce){.switch::after{transition:none}}
+
+/* ---------- drift panel: centre of the home screen ---------- */
+.drift{border:1px solid var(--warn-line);background:var(--warn-bg);border-radius:8px;padding:18px 20px;margin-bottom:22px}
+.drift.ok{border-color:var(--on-line);background:var(--on-bg)}
+.drift.neutral{border-color:var(--line);background:var(--surface)}
+.drift-head{display:flex;gap:16px;align-items:flex-start}
+.drift-head .big{font-size:var(--t-xl);line-height:1.25}
+.drift-head .sub{color:var(--text-2);font-size:var(--t-s);margin-top:4px;max-width:66ch}
+.drift-head .actions{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:0 0 auto}
+.drift-head .actions small{color:var(--text-2);font-size:var(--t-xs);text-align:right;max-width:220px}
+.drift-list{margin-top:14px;border-top:1px solid var(--warn-line)}
+.di{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;padding:12px 0;border-bottom:1px solid var(--warn-line)}
+.di:last-child{border-bottom:0;padding-bottom:0}
+.di .nm{font-size:var(--t-m)}
+.di .tl,.di .cause{font-size:var(--t-s);color:var(--text-2)}
+.di .cause em{font-style:normal;color:var(--text)}
+.di .act{grid-row:1 / span 3;grid-column:2;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.need{display:inline-flex;align-items:center;gap:6px;font-size:var(--t-xs);color:var(--warn)}
+.need.ready{color:var(--on)}
+.notice{display:flex;gap:10px;align-items:center;margin-top:12px;font-size:var(--t-s);color:var(--text-2)}
+
+/* ---------- ledger rows ---------- */
+.ledger{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
+.group{padding:8px 16px;font-size:var(--t-xs);color:var(--text-3);background:var(--bg);border-top:1px solid var(--line)}
+.group:first-child{border-top:0}
+.row{display:grid;grid-template-columns:118px minmax(0,1fr) 176px 150px 28px;gap:14px;align-items:center;padding:12px 16px;border-top:1px solid var(--line);position:relative}
+.group + .row{border-top:0}
+.win.min .row{grid-template-columns:100px minmax(0,1fr) auto 24px;row-gap:4px}
+.win.min .row>.state{grid-column:1;grid-row:1 / span 2}
+.win.min .row>div:nth-child(2){grid-column:2;grid-row:1}
+.win.min .row>.when{grid-column:2;grid-row:2}
+.win.min .row>.when span{display:inline;margin-left:6px}
+.win.min .row>.ctl{grid-column:3;grid-row:1 / span 2}
+.win.min .row>.chev{grid-column:4;grid-row:1 / span 2}
+.row::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:transparent}
+.row.s-on::before{background:var(--on)} .row.s-warn::before{background:var(--warn)} .row.s-err::before{background:var(--err)}
+.state{display:flex;align-items:center;gap:8px;font-size:var(--t-s)}
+.state.on{color:var(--on)} .state.warn{color:var(--warn)} .state.err{color:var(--err)} .state.off{color:var(--off)}
+.name{font-size:var(--t-m)}
+.desc{font-size:var(--t-s);color:var(--text-2)}
+.flag{display:inline-block;margin-top:4px;font-size:var(--t-xs);color:var(--info);border:1px solid var(--info-line);border-radius:4px;padding:0 6px}
+.when{font-size:var(--t-xs);color:var(--text-2);line-height:1.5}
+.when span{display:block;color:var(--text-3)}
+.ctl{display:flex;justify-content:flex-end}
+.chev{all:unset;width:24px;height:24px;display:grid;place-items:center;border-radius:4px;cursor:pointer;color:var(--text-3)}
+.chev:hover{background:var(--raised);color:var(--text)}
+.chev[aria-expanded="true"] svg{transform:rotate(180deg)}
+.detail{display:none;padding:2px 16px 16px 148px;font-size:var(--t-s);color:var(--text-2)}
+.win.min .detail{padding-left:16px}
+.detail.on{display:block}
+.detail p{max-width:66ch;margin:6px 0}
+.kv{display:grid;grid-template-columns:210px minmax(0,1fr);gap:4px 14px;margin:6px 0 10px}
+.kv dt{color:var(--text-3)} .kv dd{color:var(--text)}
+.kv dd.warn{color:var(--warn)} .kv dd.on{color:var(--on)} .kv dd.na{color:var(--off)}
+.inline-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
+.ro{display:grid;grid-template-columns:118px minmax(0,1fr) 260px;gap:14px;align-items:center;padding:11px 16px;border-top:1px solid var(--line);font-size:var(--t-s)}
+.group + .ro{border-top:0}
+.win.min .ro{grid-template-columns:104px minmax(0,1fr)}
+.win.min .ro .note{grid-column:2}
+.ro .note{color:var(--text-3);font-size:var(--t-xs)}
+.steplist{margin:6px 0 10px 18px;color:var(--text)}
+.steplist li{padding:2px 0}
+.spin{width:14px;height:14px;border:2px solid #3A414D;border-top-color:var(--text);border-radius:50%;animation:sp .9s linear infinite;flex:0 0 14px;display:inline-block}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}}
+
+/* last test strip */
+.strip{display:flex;gap:28px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:14px 18px;margin-top:22px;background:var(--surface);flex-wrap:wrap}
+.strip .lbl{font-size:var(--t-xs);color:var(--text-3)}
+.strip .val{font-size:var(--t-l)}
+.strip .grow{flex:1}
+.example{display:inline-block;font-size:var(--t-xs);color:var(--info);border:1px solid var(--info-line);border-radius:4px;padding:0 6px;margin-left:8px;vertical-align:2px}
+
+/* banners */
+.banner{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--line-strong);background:var(--surface);border-radius:8px;padding:12px 14px;margin-bottom:14px;font-size:var(--t-s);color:var(--text-2)}
+.banner.warn{border-color:var(--warn-line);background:var(--warn-bg)}
+.banner .t{color:var(--text);font-size:var(--t-m);margin-bottom:2px}
+.banner svg{flex:0 0 18px;margin-top:2px}
+.banner .grow{flex:1}
+
+/* stepper: the before/after test is a real sequence, so it is numbered */
+.steps{display:flex;margin:6px 0 20px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.win.min .step:not(.cur) span.n{display:none}
+.win.min .step:not(.cur){font-size:0;flex:0 0 26px;padding:10px 0}
+.win.min .step:not(.cur)::before{content:attr(data-n);font-size:12px;display:block;text-align:center}
+.step{flex:1;padding:10px 12px;font-size:var(--t-s);color:var(--text-3);background:var(--surface);border-left:1px solid var(--line)}
+.step:first-child{border-left:0}
+.step .n{display:block;font-size:var(--t-xs)}
+.step.done{color:var(--text-2)} .step.done .n{color:var(--on)}
+.step.cur{background:var(--raised);color:var(--text)} .step.cur .n{color:var(--accent)}
+.panel{border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:18px 20px;margin-bottom:14px}
+.panel .t{font-size:var(--t-l);margin-bottom:4px}
+.panel p{color:var(--text-2);font-size:var(--t-s);max-width:68ch;margin-bottom:8px}
+.checklist{list-style:none;margin:10px 0 14px;font-size:var(--t-s)}
+.checklist li{display:flex;gap:10px;align-items:flex-start;padding:4px 0;color:var(--text-2)}
+.checklist li svg{flex:0 0 14px;margin-top:3px}
+.checklist li.ok{color:var(--text)} .checklist li.ok svg{color:var(--on)}
+.checklist li.no svg{color:var(--warn)}
+.checklist li.info svg{color:var(--info)}
+.verdict{font-size:var(--t-xl);line-height:1.3;margin:4px 0 6px}
+.verdict.on{color:var(--on)}
+.cmp{display:grid;grid-template-columns:150px minmax(0,1fr) 70px 120px;gap:10px 16px;align-items:center;margin:16px 0 6px;font-size:var(--t-s)}
+.cmp .h{color:var(--text-3);font-size:var(--t-xs)}
+.bars{display:flex;flex-direction:column;gap:4px}
+.bar{height:10px;border-radius:2px;background:#5D6B80}
+.bar.after{background:var(--accent)}
+.cmp .d{color:var(--on);text-align:right;font-variant-numeric:tabular-nums} .cmp .d.flat{color:var(--text-2)}
+.seg{display:inline-flex;border:1px solid var(--line-strong);border-radius:6px;overflow:hidden}
+.seg button{all:unset;padding:6px 12px;font-size:var(--t-s);cursor:pointer;color:var(--text-2)}
+.seg button[aria-pressed="true"]{background:var(--raised);color:var(--text)}
+.big-num{font-size:var(--t-num);line-height:1.1;font-variant-numeric:tabular-nums}
+.big-num small{font-size:var(--t-s);color:var(--text-3)}
+
+table{width:100%;border-collapse:collapse;font-size:var(--t-s)}
+th{font-weight:400;text-align:left;color:var(--text-3);font-size:var(--t-xs);padding:8px 10px;border-bottom:1px solid var(--line)}
+td{padding:9px 10px;border-bottom:1px solid var(--line);color:var(--text)}
+td .sub{display:block;color:var(--text-3);font-size:var(--t-xs)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.sel td{background:#222731}
+.tag{font-size:var(--t-xs);padding:1px 6px;border-radius:4px;border:1px solid var(--line-strong);color:var(--text-2)}
+.tag.base{border-color:#3E4E66;color:#A9C2EA} .tag.opt{border-color:#6A5428;color:var(--accent)} .tag.warn{border-color:var(--warn-line);color:var(--warn)}
+
+.cores{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.core{width:34px;height:38px;border:1px solid var(--line-strong);border-radius:5px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-family:var(--num);font-size:11px;color:var(--text-3);background:var(--bg)}
+.core i{display:flex;gap:3px}
+.core i b{width:5px;height:5px;border-radius:1px;background:#3A414D}
+.core.lit{border-color:var(--accent);color:var(--accent);background:#2A2418}
+.core.lit i b.t{background:var(--accent)}
+.legend{font-size:var(--t-xs);color:var(--text-3)}
+
+.act-row{display:grid;grid-template-columns:120px 16px minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid var(--line);font-size:var(--t-s)}
+.act-row .tm{color:var(--text-3);font-variant-numeric:tabular-nums}
+.act-row .what span{display:block;color:var(--text-2)}
+
+.overlay{width:236px;border:1px solid #3A414D;border-radius:6px;background:#111418;padding:10px 12px;font-size:12px;color:var(--text-2)}
+.overlay .fps{font-size:30px;color:var(--text);line-height:1.1}
+.overlay .r{display:flex;justify-content:space-between}
+.field{display:flex;gap:10px;align-items:center;margin:8px 0;flex-wrap:wrap}
+.input{background:var(--bg);border:1px solid var(--line-strong);border-radius:6px;height:32px;padding:0 10px;min-width:120px}
+.check{display:flex;gap:8px;align-items:center;font-size:var(--t-s);color:var(--text)}
+.check input{accent-color:var(--accent);width:16px;height:16px}
+.sr{position:absolute;left:-9999px}
+html[data-font="bahn"]{--ui:Bahnschrift,"Segoe UI",sans-serif}
+h1,h2,.brand,.drift-head .big,.panel .t,.verdict,.big-num,.strip .val,.overlay .fps,.di .nm,.name,.btn.primary{font-weight:600}
+.brand small,.big-num small,.strip .val .example{font-weight:400}
+</style>
+</head>
+<body>
+
+<div class="mock-bar" role="region" aria-label="Mockup controls">
+  <b>Design preview with sample data. Nothing here is read from your PC, and the buttons change nothing.</b>
+  <label>Scenario
+    <select id="scn">
+      <option value="drift" selected>Settings turned off since 5 Aug, game closed</option>
+      <option value="drift-running">Turned off, game running without the mask</option>
+      <option value="drift-admin">Turned off, app running as administrator</option>
+      <option value="applying">Reapplying</option>
+      <option value="ok">Everything on, game on DirectX 12</option>
+      <option value="first">First run, nothing applied yet</option>
+    </select>
+  </label>
+  <label>Graphics card
+    <select id="gpu"><option value="nvidia" selected>NVIDIA</option><option value="amd">AMD Radeon</option><option value="arc">Intel Arc</option></select>
+  </label>
+  <label>Font
+    <select id="font"><option value="segoe" selected>Segoe UI (Windows)</option><option value="bahn">Bahnschrift (sharper)</option></select>
+  </label>
+  <label><input type="checkbox" id="minsize"> Minimum window size (820 x 560)</label>
+  <span>The mockup's clock reads 17 Dec 2026, 14:02. All dates, versions, FPS numbers and events are invented.</span>
+</div>
+
+<div class="win" id="win">
+  <nav class="rail" aria-label="Main">
+    <div class="brand">BDO Optimizer<small>for Black Desert</small></div>
+    <div class="nav" id="nav">
+      <button data-s="status" aria-current="page"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M7 4.5h8M7 9h8M7 13.5h8"/><circle cx="3.5" cy="4.5" r="1.3" fill="currentColor"/><circle cx="3.5" cy="9" r="1.3" fill="currentColor"/><circle cx="3.5" cy="13.5" r="1.3" fill="currentColor"/></svg>Status<span class="count" id="navcount">3</span></button>
+      <button data-s="test"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 15V9M7.5 15V5M12 15v-4M16 15V3"/></svg>FPS test</button>
+      <button data-s="bench"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="9" r="6.5"/><path d="M9 5v4l3 2"/></svg>Benchmarks</button>
+      <button data-s="pc"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="4" width="10" height="10" rx="1.5"/><path d="M7 1.5V4M11 1.5V4M7 14v2.5M11 14v2.5M1.5 7H4M1.5 11H4M14 7h2.5M14 11h2.5"/></svg>This PC</button>
+      <button data-s="activity"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 9h3l2-5 4 10 2-5h3"/></svg>Activity</button>
+      <button data-s="settings"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="9" r="2.5"/><path d="M9 1.5v2M9 14.5v2M1.5 9h2M14.5 9h2M3.7 3.7l1.4 1.4M12.9 12.9l1.4 1.4M3.7 14.3l1.4-1.4M12.9 5.1l1.4-1.4"/></svg>Settings</button>
+    </div>
+    <div class="rail-foot">
+      <div class="upd">Version 0.6.0</div>
+      <button>Update to 0.6.1</button>
+      <div id="railhw">Ryzen 7 9800X3D<br>GeForce RTX 5080</div>
+    </div>
+  </nav>
+
+  <div class="main">
+    <header class="top" id="top"></header>
+    <div class="scroll" id="scroll">
+
+      <!-- ================= STATUS ================= -->
+      <section class="screen on" id="s-status" aria-labelledby="h-status">
+        <h1 id="h-status" class="sr">Status</h1>
+        <div id="drift"></div>
+        <div class="ledger" id="ledger" role="list" aria-label="Optimizations"></div>
+
+        <h2>Windows features <span style="font-size:13px;color:var(--text-3)">read only</span></h2>
+        <div class="ledger" aria-label="Windows features, read only">
+          <div class="ro"><div class="state on"><span class="dot on"></span>On</div><div>Hardware-accelerated GPU scheduling</div><div class="note">Shown for reference. Change it in Windows Settings, Display, Graphics.</div></div>
+          <div class="ro"><div class="state on"><span class="dot on"></span>On</div><div>Game Mode</div><div class="note">Windows default. Change it in Windows Settings, Gaming.</div></div>
+          <div class="ro"><div class="state on"><span class="dot on"></span>On</div><div>Memory Integrity (Core isolation)</div><div class="note">Security feature. This app never changes it or suggests turning it off.</div></div>
+        </div>
+
+        <div class="strip" id="laststrip">
+          <div><div class="lbl">Last before and after test</div><div class="val">5 Aug, 21:40<span class="example">Example</span></div></div>
+          <div><div class="lbl">Average FPS</div><div class="val">118 to 126 <span style="color:var(--on)">+6.8%</span></div></div>
+          <div><div class="lbl">1% low</div><div class="val">71 to 80 <span style="color:var(--on)">+12.8%</span></div></div>
+          <div class="grow"></div>
+          <button class="btn" data-go="test">Test again</button>
+        </div>
+      </section>
+
+      <!-- ================= BEFORE / AFTER ================= -->
+      <section class="screen" id="s-test" aria-labelledby="h-test">
+        <h1 id="h-test">Before and after FPS test</h1>
+        <p class="lede">Measures your FPS without the optimizations, applies them, then measures again at the same spot, so you can see whether they are worth keeping on this PC.</p>
+        <div class="steps" id="steps"></div>
+        <div id="stepbody"></div>
+      </section>
+
+      <!-- ================= BENCHMARKS ================= -->
+      <section class="screen" id="s-bench" aria-labelledby="h-bench">
+        <h1 id="h-bench">Benchmarks</h1>
+        <p class="lede">Record a single run by hand, look back at saved runs, and compare a baseline with an optimized run.</p>
+        <div class="banner warn" id="benchadmin"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="var(--warn)" stroke-width="1.5"><path d="M9 1.8l6 2.4v4.3c0 3.6-2.6 6.4-6 7.7-3.4-1.3-6-4.1-6-7.7V4.2z"/></svg><div class="grow"><div class="t">Recording needs administrator rights</div>FPS is read through Windows event tracing, which only an administrator process can start. Saved runs and comparisons work without it.</div><button class="btn">Restart as administrator</button></div>
+
+        <h2>Record a run</h2>
+        <div class="panel">
+          <div class="field"><span class="seg" role="group" aria-label="Run type"><button aria-pressed="true">Baseline, normal launch</button><button aria-pressed="false">Optimized, with affinity</button></span></div>
+          <p>Ready when Black Desert is running with all 16 threads. Right now: <span style="color:var(--text)">game not running</span>.</p>
+          <div class="field"><label for="lbl" style="color:var(--text-2);font-size:13px">Name</label><input id="lbl" class="input" value="baseline"><label class="check"><input type="checkbox" checked> Show the FPS overlay while recording</label></div>
+          <div class="inline-actions"><button class="btn" disabled>Start recording</button><button class="btn" disabled>Stop</button><span style="font-size:12px;color:var(--text-3)">Start needs the game running and the app running as administrator.</span></div>
+          <h3>While recording, this area shows</h3>
+          <div style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap">
+            <table style="width:auto"><tr><th class="num">Now</th><th class="num">Average</th><th class="num">1% low</th><th class="num">1% low, weighted</th><th class="num">Frames</th></tr>
+            <tr><td class="num">124</td><td class="num">121</td><td class="num">78</td><td class="num">80</td><td class="num">7,312</td></tr></table>
+            <div class="overlay" aria-label="Overlay window preview"><div class="r"><span>BDO FPS</span><span>Hide</span></div><div class="fps">124 <span style="font-size:12px;color:var(--text-3)">FPS</span></div><div class="r"><span>avg</span><span>121</span></div><div class="r"><span>1% low</span><span>78</span></div><div class="r"><span>affinity</span><span class="mono" style="font-size:11px">5554, 7 threads</span></div></div>
+          </div>
+          <p style="margin-top:8px"><span class="example" style="margin:0">Example</span> The overlay is a separate window on top of the game, never drawn inside it, and it does not touch the game process (Black Desert runs the XIGNCODE3 anti-cheat). It cannot show over exclusive fullscreen.</p>
+        </div>
+
+        <h2>Saved runs</h2>
+        <table>
+          <thead><tr><th>Compare</th><th>Run</th><th>Type and affinity</th><th class="num">Average</th><th class="num">1% low</th><th class="num">1% low, weighted</th><th class="num">Frames</th><th></th></tr></thead>
+          <tbody>
+            <tr class="sel"><td><input type="checkbox" checked aria-label="Compare after 5 Aug"></td><td>after 5 Aug<span class="sub">5 Aug 2026, 21:38, DirectX 11</span></td><td><span class="tag opt">Optimized</span> <span class="mono" style="font-size:11px;color:var(--text-3)">set 5554, seen 5554</span></td><td class="num">126.0</td><td class="num">80.2</td><td class="num">81.5</td><td class="num">15,108</td><td><button class="btn quiet">Delete</button></td></tr>
+            <tr class="sel"><td><input type="checkbox" checked aria-label="Compare before 5 Aug"></td><td>before 5 Aug<span class="sub">5 Aug 2026, 21:02, DirectX 11</span></td><td><span class="tag base">Baseline</span> <span class="mono" style="font-size:11px;color:var(--text-3)">set ffff, seen ffff</span></td><td class="num">118.0</td><td class="num">71.1</td><td class="num">72.0</td><td class="num">14,160</td><td><button class="btn quiet">Delete</button></td></tr>
+            <tr><td><input type="checkbox" disabled aria-label="Cannot compare old capture"></td><td>old capture<span class="sub">2 Jul 2026, 19:10, DirectX unknown</span></td><td><span class="tag warn">Unverified</span> <span style="font-size:11px;color:var(--text-3)">saved before affinity checks</span></td><td class="num">97.4</td><td class="num">55.0</td><td class="num">54.1</td><td class="num">820 <span style="color:var(--warn)">short</span></td><td><button class="btn quiet">Delete</button></td></tr>
+          </tbody>
+        </table>
+        <p style="font-size:12px;color:var(--text-3);margin-top:6px">All rows are <span class="example" style="margin:0">Example</span> data.</p>
+
+        <h2>Compare</h2>
+        <div class="panel">
+          <div class="cmp" style="margin-top:0">
+            <span class="h">Measure</span><span class="h">Baseline (grey) and optimized (gold)</span><span class="h" style="text-align:right">Change</span><span class="h"></span>
+            <span>Average FPS</span><div class="bars"><div class="bar" style="width:84%"></div><div class="bar after" style="width:90%"></div></div><span class="d">+8.0</span><span style="color:var(--text-2)">+6.8%</span>
+            <span>1% low</span><div class="bars"><div class="bar" style="width:51%"></div><div class="bar after" style="width:57%"></div></div><span class="d">+9.1</span><span style="color:var(--text-2)">+12.8%</span>
+            <span>0.1% low, weighted</span><div class="bars"><div class="bar" style="width:38%"></div><div class="bar after" style="width:39%"></div></div><span class="d flat">+0.6</span><span style="color:var(--text-2)">no real change</span>
+          </div>
+          <p>A change counts only when it is at least 1 FPS and at least 1%. <span class="example" style="margin:0">Example</span></p>
+        </div>
+      </section>
+
+      <!-- ================= THIS PC ================= -->
+      <section class="screen" id="s-pc" aria-labelledby="h-pc">
+        <h1 id="h-pc">This PC</h1>
+        <p class="lede">What the app read from this machine, and why it picked the cores it did.</p>
+        <div class="panel">
+          <div class="t">Recommended cores</div>
+          <p>8-core single-CCD Ryzen: one thread per physical core, with core 0 left free for Windows, as the guide recommends.</p>
+          <div class="cores" role="img" aria-label="Cores 1 to 7 used, one thread each; core 0 free">
+            <div class="core">0<i><b></b><b></b></i></div><div class="core lit">1<i><b class="t"></b><b></b></i></div><div class="core lit">2<i><b class="t"></b><b></b></i></div><div class="core lit">3<i><b class="t"></b><b></b></i></div><div class="core lit">4<i><b class="t"></b><b></b></i></div><div class="core lit">5<i><b class="t"></b><b></b></i></div><div class="core lit">6<i><b class="t"></b><b></b></i></div><div class="core lit">7<i><b class="t"></b><b></b></i></div>
+          </div>
+          <div class="legend">Gold cores run the game. Each square under a number is one hardware thread. Mask <span class="mono">0x5554</span>, 7 threads.</div>
+          <p style="margin-top:10px">The guide's author has not seen a gain from this on DirectX 12 so far. If you play on DirectX 12, run a before and after test before relying on it.</p>
+          <div class="inline-actions"><button class="btn">Choose different cores</button></div>
+        </div>
+        <div class="panel">
+          <dl class="kv" style="margin:0">
+            <dt>Processor</dt><dd>AMD Ryzen 7 9800X3D 8-Core Processor, 8 cores, 16 threads</dd>
+            <dt>L3 cache</dt><dd>96 MB, one CCD with 3D V-Cache</dd>
+            <dt>Memory</dt><dd>31.6 GiB</dd>
+            <dt>Graphics</dt><dd>NVIDIA GeForce RTX 5080, driver 591.44</dd>
+            <dt>Black Desert renderer</dt><dd>DirectX 11 at the last game (16 Dec). Upscaling (DLSS 4, FSR 4.1) is only available on DirectX 12.</dd>
+            <dt>Windows</dt><dd>Windows 11 Pro</dd>
+            <dt>Storage</dt><dd>C: SSD, 1.8 TB, 612 GB free</dd>
+          </dl>
+        </div>
+        <h3>Cache levels</h3>
+        <table><tr><th>Level</th><th class="num">Total</th><th class="num">Records</th></tr><tr><td>L1</td><td class="num">640 KB</td><td class="num">16</td></tr><tr><td>L2</td><td class="num">8 MB</td><td class="num">8</td></tr><tr><td>L3</td><td class="num">96 MB</td><td class="num">1</td></tr></table>
+      </section>
+
+      <!-- ================= ACTIVITY ================= -->
+      <section class="screen" id="s-activity" aria-labelledby="h-activity">
+        <h1 id="h-activity">Activity</h1>
+        <div style="display:flex;gap:16px;align-items:flex-start"><p class="lede" style="flex:1">Everything the app changed or noticed, newest first. Kept on this PC only.</p><button class="btn">Undo all optimizations</button></div>
+        <div id="actlist"></div>
+      </section>
+
+      <!-- ================= SETTINGS ================= -->
+      <section class="screen" id="s-settings" aria-labelledby="h-settings">
+        <h1 id="h-settings">Settings</h1>
+        <h2 style="margin-top:8px">Game</h2>
+        <div class="panel">
+          <dl class="kv"><dt>Launcher</dt><dd class="mono" style="word-break:break-all">C:\Program Files (x86)\Steam\steamapps\common\Black Desert Online\BlackDesertLauncher.exe</dd><dt>Found by</dt><dd>Steam library scan</dd></dl>
+          <div class="inline-actions"><button class="btn">Choose another launcher</button><button class="btn quiet">Search again</button><label class="check"><input type="checkbox" checked> Steam version (adds -steam)</label></div>
+          <div class="banner warn" style="margin:14px 0 0"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="var(--warn)" stroke-width="1.5"><path d="M9 2l7.5 13h-15z"/><path d="M9 7v4M9 12.8v.4"/></svg><div class="grow"><div class="t">Any program running as you could replace this launcher</div>The shortcut and Launch with affinity start it as administrator. Steam installs always look like this, because Steam lets every account write to its folders. Confirm that this is where you installed the game.<label class="check" style="margin-top:8px"><input type="checkbox"> I checked this path, use it</label></div></div>
+        </div>
+        <h2>Noticing settings that turn off</h2>
+        <div class="panel">
+          <p>While the app is open it re-reads every setting once a minute, every 5 minutes while the game runs, and once more right after the game closes. Each check is a few small file and registry reads.</p>
+          <label class="check"><input type="checkbox" checked> Flash the taskbar button when a setting turns off</label>
+          <label class="check" style="margin-top:8px;color:var(--text-3)"><input type="checkbox" disabled> Check once when I sign in to Windows, even with the app closed <span class="tag" style="margin-left:6px">Proposal, not built</span></label>
+        </div>
+        <h2>Administrator</h2>
+        <div class="panel"><p>Running as a standard user. The NVIDIA profile and FPS recording need administrator rights; everything else works without them.</p><button class="btn">Restart as administrator</button></div>
+        <h2>Data</h2>
+        <div class="panel"><p>History, undo records and saved runs are kept in <span class="mono">%APPDATA%\bdo-optimizer\bdo-optimizer\data\sessions</span>.</p><button class="btn">Open folder</button></div>
+      </section>
+
+    </div>
+  </div>
+</div>
+<p class="mock-note">Every colour, size and component here is specified in design/ui-2026-spec.md and can be drawn with egui's painter and fonts that come with Windows. No blur, gradients or continuous animation; the only moving thing is a spinner while work runs.</p>
+
+<script>
+const ICON={
+ check:'<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2.5 7.5l3 3 6-7"/></svg>',
+ warn:'<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M7 1.8l5.8 10H1.2z"/><path d="M7 5.5v3M7 10v.3"/></svg>',
+ info:'<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="5.5"/><path d="M7 6.2v3.6M7 4.2v.3"/></svg>',
+ shield:'<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M7 1.3l4.7 1.9v3.4c0 2.8-2 5-4.7 6-2.7-1-4.7-3.2-4.7-6V3.2z"/></svg>',
+ chev:'<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>',
+ x:'<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8"/></svg>'
+};
+
+const BASE=[
+ {id:'affinity',group:'Launch',name:'CPU affinity',desc:'Starts Black Desert on cores 1 to 7 only, leaving core 0 to Windows.'},
+ {id:'config',group:'Game files',name:'Game graphics config',desc:'Six options in GameOption.txt and gamevariable.xml, set as the guide recommends.'},
+ {id:'windowed',group:'Windows',name:'Optimizations for windowed games',desc:'Windows setting that lowers latency in borderless windowed mode. Your account only.'},
+ {id:'gpu',group:'Graphics driver'}
+];
+const GPU={
+ nvidia:{name:'NVIDIA profile for Black Desert',desc:'Threaded optimization on, Ansel off, power management adaptive.'},
+ amd:{name:'AMD Radeon settings',desc:'Two switches in AMD Software: Adrenalin Edition. Set by hand; the app cannot read or write them.'},
+ arc:{name:'Intel Arc settings',desc:'Set by hand in Intel Graphics Software. The app cannot read or write them.'}
+};
+
+const S={
+ drift:{
+  top:{game:['off','Black Desert not running'],dx:'DirectX 11 at last game',admin:'Standard user',checked:'Checked 14:02'},
+  rows:{
+   affinity:{st:'warn',label:'Turned off',when:'Shortcut since 5 Aug 21:14',when2:'Last game, 16 Dec: no mask',ctl:{kind:'btn',label:'Launch with affinity'}},
+   config:{st:'warn',label:'Turned off',when:'On 5 Aug to 12 Dec',when2:'Noticed today 14:02',ctl:{kind:'btn',label:'Reapply',primary:true}},
+   windowed:{st:'on',label:'On',when:'On since 5 Aug 21:14',when2:'Checked 14:02',ctl:{kind:'switch',on:true}},
+   nvidia:{st:'warn',label:'Turned off',when:'Applied 5 Aug 21:15',when2:'Missing since 16 Dec',ctl:{kind:'btn',label:'Reapply',disabled:true,reason:'Needs administrator'}}
+  },
+  drift:{kind:'warn',title:'3 settings turned off since 5 Aug',
+   sub:'You applied all four on 5 Aug at 21:14. Only Optimizations for windowed games is still on.',
+   action:{label:'Reapply 1 now',note:'The other 2 need something from you first, listed below'},
+   items:[
+    {id:'config',name:'Game graphics config',tl:'Last seen on: 11 Dec, 22:51. Noticed off: today at 14:02, when the app opened.',
+     cause:'<em>PostFilter and Tessellation are back on</em> in GameOption.txt; the other four options are still set. The file was rewritten on 12 Dec at 19:31, after your apply. Switching on the in-game Display Filter does exactly this.',
+     need:['ready','Can reapply now'],btn:{label:'Reapply',primary:true}},
+    {id:'nvidia',name:'NVIDIA profile for Black Desert',tl:'Last confirmed: 5 Aug, 21:15. Found missing: 16 Dec at 22:10, the last time the app ran as administrator.',
+     cause:'<em>The Black Desert profile no longer exists in the driver.</em> The driver changed from 576.88 to 591.44 between those dates, and a clean driver install removes custom profiles.',
+     need:['warn','Needs administrator'],btn:{label:'Restart as administrator'}},
+    {id:'affinity',name:'CPU affinity',tl:'The shortcut is still on your desktop and correct. Last game with the mask: 9 Dec, 20:05.',
+     cause:'<em>Your last game, on 16 Dec at 21:30, ran on all 16 threads.</em> It was not started from the BDO Optimized shortcut. A running game cannot be moved, so this applies at your next start from the shortcut.',
+     need:['warn','Takes effect at next game start'],btn:{label:'Launch with affinity'}}
+   ],
+   notice:'Checked automatically when the app opened. Next check in 1 minute.'}
+ }
+};
+const clone=o=>JSON.parse(JSON.stringify(o));
+S['drift-running']=clone(S.drift);
+S['drift-running'].top={game:['warn','Black Desert running on all 16 threads'],dx:'DirectX 11',admin:'Standard user',checked:'Checked 14:02'};
+S['drift-running'].rows.affinity={st:'warn',label:'Not in this game',when:'Shortcut since 5 Aug 21:14',when2:'Running game: all 16 threads',ctl:{kind:'btn',label:'Launch with affinity',disabled:true,reason:'Close the game first'}};
+S['drift-running'].rows.config.ctl={kind:'btn',label:'Reapply',disabled:true,reason:'Close the game first'};
+Object.assign(S['drift-running'].drift,{action:{label:'Reapply',disabled:true,note:'Nothing can be reapplied while the game runs. Each item says what it needs.'},notice:'Checking every 5 minutes while the game runs, and again as soon as it closes.'});
+S['drift-running'].drift.items[0].need=['warn','Close the game first'];
+S['drift-running'].drift.items[0].btn={label:'Reapply',disabled:true};
+S['drift-running'].drift.items[0].cause+=' The game rewrites this file when it exits, so reapply after it closes; the app checks again the moment it does.';
+S['drift-running'].drift.items[2]={id:'affinity',name:'CPU affinity',tl:'Running now as process 18244, started 13:41.',cause:'<em>This game is using all 16 threads, not cores 1 to 7.</em> It was not started from the BDO Optimized shortcut. Windows cannot move a running game onto the mask: close it and start it from the shortcut.',need:['warn','Restart the game from the shortcut'],btn:{label:'Launch with affinity',disabled:true}};
+
+S['drift-admin']=clone(S.drift);
+S['drift-admin'].top.admin='Administrator';
+S['drift-admin'].rows.nvidia={st:'warn',label:'Turned off',when:'Applied 5 Aug 21:15',when2:'Still missing at 14:02',ctl:{kind:'btn',label:'Reapply',primary:true}};
+S['drift-admin'].drift.action={label:'Reapply 2 now',note:'CPU affinity applies at your next game start'};
+S['drift-admin'].drift.items[1].tl='Last confirmed: 5 Aug, 21:15. Checked again today at 14:02: still missing.';
+S['drift-admin'].drift.items[1].need=['ready','Can reapply now'];
+S['drift-admin'].drift.items[1].btn={label:'Reapply',primary:true};
+
+S.applying=clone(S['drift-admin']);
+S.applying.rows.config={st:'on',label:'On',when:'Reapplied 14:05',when2:'2 values set in 1 file',ctl:{kind:'switch',on:true}};
+S.applying.rows.nvidia={st:'busy',label:'Reapplying',when:'Writing the profile',when2:'Then reading it back',ctl:{kind:'btn',label:'Reapply',disabled:true}};
+S.applying.drift={kind:'warn',title:'Reapplying 2 settings',sub:'Game graphics config is back on. The NVIDIA profile is being written, then read back from the driver to confirm it took.',action:{label:'Working',disabled:true,busy:true},items:[],notice:'CPU affinity applies at your next game start from the shortcut.'};
+
+S.ok={top:{game:['on','Black Desert running on cores 1 to 7'],dx:'DirectX 12',admin:'Administrator',checked:'Checked 14:02'},
+ rows:{
+  affinity:{st:'on',label:'On',when:'Shortcut since 17 Dec 14:06',when2:'Running game matches',ctl:{kind:'btn',label:'Update shortcut',disabled:true,reason:'Already up to date'},flag:'Unproven on DirectX 12: test it'},
+  config:{st:'on',label:'On',when:'On since 17 Dec 14:05',when2:'Checked 14:02',ctl:{kind:'switch',on:true}},
+  windowed:{st:'on',label:'On',when:'On since 5 Aug 21:14',when2:'Checked 14:02',ctl:{kind:'switch',on:true}},
+  nvidia:{st:'on',label:'On',when:'Reapplied 17 Dec 14:05',when2:'Read back from driver',ctl:{kind:'switch',on:true}}
+ },
+ drift:{kind:'ok',title:'All 4 optimizations are on',sub:'Read from the real settings at 14:02, and the running game is using cores 1 to 7.',items:[],notice:'You are on DirectX 12, where the CPU affinity gain is unproven. A before and after test will tell you if it helps here.',noticeBtn:'Start a test'}};
+
+S.first={top:{game:['off','Black Desert not running'],dx:'DirectX mode unknown',admin:'Standard user',checked:'Checked 14:02'},
+ rows:{
+  affinity:{st:'off',label:'Off',when:'No shortcut yet',when2:'',ctl:{kind:'btn',label:'Create shortcut'}},
+  config:{st:'warn',label:'Partly on',when:'2 of 6 already set',when2:'Checked 14:02',ctl:{kind:'switch',on:false}},
+  windowed:{st:'off',label:'Off',when:'Never changed',when2:'Checked 14:02',ctl:{kind:'switch',on:false}},
+  nvidia:{st:'off',label:'Not checked',when:'Needs administrator',when2:'to read the driver',ctl:{kind:'btn',label:'Apply',disabled:true,reason:'Needs administrator'}}
+ },
+ drift:{kind:'neutral',title:'Nothing applied yet',sub:'Measure your FPS first if you want to know what these settings are worth on this PC, or apply them now. Every one can be undone.',
+   action:{label:'Apply all',note:'The NVIDIA profile is skipped without administrator rights',second:'Start a before and after test'},items:[],notice:''}};
+
+/* manual GPU rows: same in every scenario */
+const MANUAL={st:'off',label:'Set by hand',when:'Can\'t be checked',when2:'by this app',ctl:{kind:'btn',label:'Show steps',expand:true}};
+
+let cur='drift', gpu='nvidia', open={};
+function control(r,id,key){
+ const c=r.ctl;
+ if(c.kind==='switch') return `<button class="switch" role="switch" aria-checked="${c.on}" aria-label="${id}"></button>`;
+ const dis=c.disabled?' disabled':'';
+ const ex=c.expand?` data-x="${key}"`:'';
+ return `<div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px"><button class="btn ${c.primary&&!c.disabled?'primary':''}"${dis}${ex}>${c.label}</button>${c.disabled&&c.reason?`<span style="font-size:12px;color:var(--text-3)">${c.reason}</span>`:''}</div>`;
+}
+function stateCell(r){
+ const cls={on:'on',warn:'warn',err:'err',off:'off',busy:'off'}[r.st];
+ const ic=r.st==='on'?ICON.check:r.st==='warn'?ICON.warn:r.st==='err'?ICON.x:r.st==='busy'?'<span class="spin" aria-hidden="true"></span>':'<span class="dot" aria-hidden="true"></span>';
+ return `<div class="state ${cls}">${ic}<span>${r.label}</span></div>`;
+}
+const DETAIL={
+ affinity:`<dl class="kv"><dt>Selected cores</dt><dd><span class="mono">0x5554</span>: cores 1 to 7, one thread each (recommended for this CPU)</dd><dt>Desktop shortcut</dt><dd>BDO Optimized.lnk, starts the launcher as administrator</dd><dt>Running game</dt><dd>Not running. Last seen 16 Dec 21:30 on all 16 threads.</dd><dt>DirectX</dt><dd>On DirectX 12 the guide's author has not measured a gain so far. Test it with Before and after.</dd></dl>
+  <div class="inline-actions"><button class="btn" data-go="pc">Choose different cores</button><button class="btn">Create shortcut again</button><label class="check"><input type="checkbox" checked> Steam version</label></div>`,
+ config:`<dl class="kv"><dt>PostFilter</dt><dd class="warn">On, should be off</dd><dt>Tessellation</dt><dd class="warn">On, should be off</dd><dt>Auto Frame Optimization</dt><dd class="on">Off, as set</dd><dt>Low power mode</dt><dd class="on">Off, as set</dd><dt>Remove faraway effects</dt><dd class="on">On, as set</dd><dt>Character optimization</dt><dd class="na">Not in GameOption.txt; set in both gamevariable.xml files</dd></dl>
+  <p>3 files: GameOption.txt and 2 UserCache gamevariable.xml. The originals were backed up on 5 Aug. Switching on the in-game Display Filter turns PostFilter and Tessellation back on.</p>
+  <div class="inline-actions"><button class="btn">Restore originals</button><button class="btn quiet">Show each file</button></div>`,
+ windowed:`<dl class="kv"><dt>Registry value</dt><dd class="mono">SwapEffectUpgradeEnable=1</dd><dt>Before you applied it</dt><dd>Not set. Undo deletes only this entry.</dd></dl>`,
+ nvidia:`<dl class="kv"><dt>Threaded optimization</dt><dd>On (6 or more cores)</dd><dt>Ansel</dt><dd>Off</dd><dt>Power management</dt><dd>Adaptive</dd><dt>Ultra Low Latency</dt><dd>Left as it is</dd><dt>Driver when applied</dt><dd>576.88, now 591.44</dd></dl>
+  <label class="check"><input type="checkbox"> Also turn on Ultra Low Latency (test it: on some CPUs it costs FPS)</label>
+  <p>Only the Black Desert profile is written, using the bundled NVIDIA Profile Inspector. G-Sync and global settings are not touched. Changing the Black Desert profile in the NVIDIA App later can overwrite these values.</p>
+  <div class="inline-actions"><button class="btn" disabled>Restore previous profile</button><span style="font-size:12px;color:var(--text-3)">Nothing to restore: the profile is already gone</span></div>`,
+ amd:`<p>AMD gives apps no safe way to write a per-game profile, so these two are set by hand:</p>
+  <ol class="steplist"><li>Open AMD Software: Adrenalin Edition (right-click the desktop).</li><li>Gaming, Games, Black Desert. If it is not listed, add BlackDesert64.exe with Add A Game.</li><li>Enhanced Sync: On.</li><li>Wait for Vertical Refresh: Always Off.</li></ol>
+  <p>Leave injection-based extras alone: Black Desert runs the XIGNCODE3 anti-cheat. The original driver-level Anti-Lag is fine to try.</p>
+  <label class="check"><input type="checkbox"> I've done these steps (noted in Activity, not checked by the app)</label>`,
+ arc:`<p>Steps for Intel Arc go here once the guide covers them. Until then the app shows nothing to change rather than guessing.</p>
+  <label class="check"><input type="checkbox" disabled> I've done these steps</label>`
+};
+function render(){
+ const d=S[cur];
+ const [gs,gt]=d.top.game;
+ const dxUnknown=/unknown/.test(d.top.dx);
+ document.getElementById('top').innerHTML=`<span class="chip"><span class="dot ${gs}" aria-hidden="true"></span>${gt}</span><span class="chip hide-min" style="color:${dxUnknown?'var(--text-3)':'var(--text-2)'}">${d.top.dx}</span><span class="chip">${ICON.shield}${d.top.admin}</span>${d.top.admin==='Standard user'?'<button class="link hide-min">Restart as administrator</button>':''}<span class="grow"></span><span class="hide-min">${d.top.checked}</span><button class="link">Check now</button>`;
+ const dr=d.drift, a=dr.action;
+ const actHTML=a?`<div class="actions"><button class="btn ${a.disabled?'':'primary'}" ${a.disabled?'disabled':''}>${a.busy?'<span class="spin" aria-hidden="true"></span>':''}${a.label}</button>${a.second?`<button class="btn" data-go="test">${a.second}</button>`:''}${a.note?`<small>${a.note}</small>`:''}</div>`:'';
+ let its=dr.items;
+ if(gpu!=='nvidia') its=its.filter(i=>i.id!=='nvidia');
+ const items=its.map(it=>`<div class="di" role="group" aria-label="${it.name}"><div class="nm">${it.name}</div>
+   <div class="act"><span class="need ${it.need[0]==='ready'?'ready':''}">${it.need[0]==='ready'?ICON.check:ICON.warn}${it.need[1]}</span><button class="btn ${it.btn.primary&&!it.btn.disabled?'primary':''}" ${it.btn.disabled?'disabled':''}>${it.btn.label}</button></div>
+   <div class="tl">${it.tl}</div><div class="cause">${it.cause}</div></div>`).join('');
+ let title=dr.title, sub=dr.sub;
+ if(gpu!=='nvidia' && /^3 settings/.test(title)){title='2 settings turned off since 5 Aug';sub='You applied all three on 5 Aug at 21:14. Only Optimizations for windowed games is still on.'}
+ document.getElementById('drift').innerHTML=`<div class="drift ${dr.kind==='ok'?'ok':dr.kind==='neutral'?'neutral':''}" role="region" aria-label="Settings that turned off">
+   <div class="drift-head"><div><div class="big">${title}</div><div class="sub">${sub}</div></div>${actHTML}</div>
+   ${items?`<div class="drift-list">${items}</div>`:''}
+   ${dr.notice?`<div class="notice">${dr.kind==='ok'?'<span style="color:var(--info)">'+ICON.info+'</span>':'<span class="dot" aria-hidden="true"></span>'}<span style="flex:1">${dr.notice}</span>${dr.noticeBtn?`<button class="btn" data-go="test">${dr.noticeBtn}</button>`:''}</div>`:''}</div>`;
+ const n=its.length;const nc=document.getElementById('navcount');nc.textContent=n;nc.style.display=n?'grid':'none';
+ let html='',g='';
+ BASE.forEach(b=>{
+  const key=b.id==='gpu'?gpu:b.id;
+  const meta=b.id==='gpu'?GPU[gpu]:b;
+  const r=b.id==='gpu'?(gpu==='nvidia'?d.rows.nvidia:MANUAL):d.rows[b.id];
+  if(b.group!==g){g=b.group;html+=`<div class="group">${g}</div>`}
+  const sCls=r.st==='on'?'s-on':r.st==='warn'?'s-warn':r.st==='err'?'s-err':'';
+  html+=`<div class="row ${sCls}" role="listitem">${stateCell(r)}<div><div class="name">${meta.name}</div><div class="desc">${meta.desc}</div>${r.flag?`<span class="flag">${r.flag}</span>`:''}</div><div class="when">${r.when}<span>${r.when2}</span></div><div class="ctl">${control(r,meta.name,key)}</div><button class="chev" aria-expanded="${!!open[key]}" aria-controls="d-${key}" aria-label="Details for ${meta.name}" data-x="${key}">${ICON.chev}</button></div>
+  <div class="detail ${open[key]?'on':''}" id="d-${key}">${DETAIL[key]}</div>`;
+ });
+ document.getElementById('ledger').innerHTML=html;
+ document.getElementById('laststrip').style.display=cur==='first'?'none':'flex';
+ document.getElementById('benchadmin').style.display=d.top.admin==='Administrator'?'none':'flex';
+ document.getElementById('railhw').innerHTML='Ryzen 7 9800X3D<br>'+{nvidia:'GeForce RTX 5080',amd:'Radeon RX 9070 XT',arc:'Arc B580'}[gpu];
+ renderActivity();
+}
+function renderActivity(){
+ const rows=[
+  ['Today 14:02','warn','Game graphics config turned off','PostFilter and Tessellation found on in GameOption.txt. The file changed on 12 Dec at 19:31.'],
+  ['Today 14:02','on','Checked all settings when the app opened','Optimizations for windowed games: on. NVIDIA profile: not checked, the app is not administrator.'],
+  ['16 Dec 22:10','warn','NVIDIA profile turned off','The Black Desert profile is missing from the driver. Driver 576.88 changed to 591.44.'],
+  ['16 Dec 21:30','warn','Game started without the mask','BlackDesert64.exe (process 9920) on all 16 threads, DirectX 11.'],
+  ['9 Dec 20:05','on','Game started with the mask','0x5554 confirmed on the running game, DirectX 11.'],
+  ['5 Aug 21:40','on','Before and after test finished','Average FPS +6.8%, 1% low +12.8%. You kept the settings. (Example)'],
+  ['5 Aug 21:15','on','Applied the NVIDIA profile','Read back from the driver: 3 of 3 values match.'],
+  ['5 Aug 21:14','on','Applied 3 optimizations','Shortcut created, 6 values set in 3 files, windowed games turned on.']
+ ];
+ document.getElementById('actlist').innerHTML=rows.map(r=>`<div class="act-row"><span class="tm">${r[0]}</span><span class="state ${r[1]}">${r[1]==='on'?ICON.check:ICON.warn}</span><div class="what">${r[2]}<span>${r[3]}</span></div></div>`).join('');
+}
+
+let step=0, verdict='gain', mode='quick';
+const STEPS=['Prepare','Check settings','Measure before','Close the game','Apply','Relaunch','Measure after','Result'];
+function dxName(){const x=S[cur].top.dx;return /12/.test(x)?"DirectX 12":/11/.test(x)?"DirectX 11":"DirectX unknown"}
+function prep(){
+ const d=S[cur], names={config:"Game graphics config",windowed:"Optimizations for windowed games",nvidia:"NVIDIA profile"};
+ const ids=["config","windowed"].concat(gpu==="nvidia"?["nvidia"]:[]);
+ let h='<table style="margin:8px 0 12px"><tr><th>Setting</th><th>Now</th><th>App can turn it off for the test</th></tr>';
+ ids.forEach(k=>{const r=d.rows[k];h+='<tr><td>'+names[k]+'</td><td><span class="state '+(r.st==="on"?"on":r.st==="warn"?"warn":"off")+'">'+r.label+'</span></td><td>'+(k==="nvidia"&&d.top.admin!=="Administrator"?"Needs administrator":"Yes")+'</td></tr>'});
+ h+='<tr><td>CPU affinity</td><td><span class="state off">Depends on how you launch</span></td><td>Yes: launch normally for "before"</td></tr></table>';
+ h+='<dl class="kv"><dt>DirectX</dt><dd>'+dxName()+(dxName()==="DirectX unknown"?' (launcher setting reads "1", meaning not confirmed)':'')+'</dd><dt>Upscaler</dt><dd>Off</dd><dt>Other graphics settings</dt><dd>Recorded, must match in both runs</dd></dl>';
+ return h;
+}
+function passes(label,done){
+ return `<div style="display:flex;gap:32px;margin:10px 0;flex-wrap:wrap"><div><div style="font-size:12px;color:var(--text-3)">${label}</div><div class="big-num">${done?'2 of 2':'Pass 2 of 2'} <small>${done?'counted':'38 s left'}</small></div></div><div><div style="font-size:12px;color:var(--text-3)">FPS now</div><div class="big-num">${done?'&nbsp;':'117'}</div></div></div>
+ <div class="inline-actions"><span class="tag" style="border-color:var(--on-line);color:var(--on)">Pass 1 counted</span>${done?'<span class="tag" style="border-color:var(--on-line);color:var(--on)">Pass 2 counted</span>':'<span class="tag">Pass 2 running</span>'}<span class="tag warn">Earlier try redone: game lost focus</span></div>
+ <p style="margin-top:8px"><span class="example" style="margin:0">Example</span></p>`;
+}
+function renderTest(){
+ const admin=S[cur].top.admin==="Administrator";
+ document.getElementById('steps').innerHTML=STEPS.map((s,i)=>`<div class="step ${i<step?'done':i===step?'cur':''}" data-n="${i+1}" ${i===step?'aria-current="step"':''}><span class="n">${i<step?'Done':'Step '+(i+1)}</span>${s}</div>`).join('');
+ const nav=(back,label,dis,why)=>`<div class="inline-actions" style="margin-top:10px">${back?'<button class="btn quiet" data-step="-1">Back</button>':''}<button class="btn ${dis?'':'primary'}" ${dis?'disabled':'data-step="1"'}>${label}</button>${why?`<span style="font-size:12px;color:var(--text-3)">${why}</span>`:''}</div>`;
+ const B=[
+ `<div class="panel"><div class="t">How the test works</div>
+   <p>You play two short sessions at the same spot: one without the optimizations, one with them. The app records FPS in each and tells you plainly whether the difference is real.</p>
+   <div class="field"><span class="seg" role="group" aria-label="Test length"><button data-mode="quick" aria-pressed="${mode==='quick'}">Quick, about 10 min, 1 restart</button><button data-mode="thorough" aria-pressed="${mode==='thorough'}">Thorough, about 25 min, 3 restarts</button></span></div>
+   <ul class="checklist">
+    <li class="info">${ICON.info}<span>Stand still at a spot you can return to, such as a storage keeper in a town you know, and point the camera at the same thing each time.</span></li>
+    <li class="info">${ICON.info}<span>Avoid world bosses, node and siege times, and the in-game day/night change. Keep the same DirectX mode and upscaler for both sessions.</span></li>
+    ${admin?`<li class="ok">${ICON.check}<span>Running as administrator, which recording needs</span></li>`:`<li class="no">${ICON.warn}<span>Recording needs administrator rights. The app restarts and comes back to this step.</span></li>`}
+    <li class="ok">${ICON.check}<span>PresentMon found next to the app</span></li>
+   </ul>
+   ${admin?nav(false,'Start'):'<div class="inline-actions"><button class="btn primary">Restart as administrator</button></div>'}</div>`,
+ `<div class="panel"><div class="t">Your settings right now</div>
+   <p>For a fair "before", the optimizations must be off. The app turns off what is on, measures, then turns them back on in step 5.</p>
+   ${prep()}
+   <div class="inline-actions"><button class="btn primary" data-step="1">Turn them off for the test</button><button class="btn" data-step="1">Measure as it is</button><span style="font-size:12px;color:var(--text-3)">"As it is" shows only the effect of what is still off.</span></div>
+   <div class="inline-actions"><button class="btn quiet" data-step="-1">Back</button></div></div>`,
+ `<div class="panel"><div class="t">Measure before</div>
+   <p>Launch Black Desert normally, not from the optimized shortcut, and stand at your spot. Press Start measuring, then switch to the game within 10 seconds and don't touch anything.</p>
+   <ul class="checklist"><li class="ok">${ICON.check}<span>Black Desert running on all 16 threads (process 21044), ${dxName()}</span></li></ul>
+   ${passes('Before',false)}
+   <div class="inline-actions"><button class="btn">Redo this pass</button><button class="btn quiet">Stop</button></div>
+   ${nav(true,'Continue',false)}</div>`,
+ `<div class="panel"><div class="t">Close the game</div>
+   <p>Log out at your test spot, then close Black Desert. The game puts you back there next time, and config files can only change while it is closed.</p>
+   <div class="notice"><span class="spin" aria-hidden="true"></span>Waiting for Black Desert to close</div>
+   ${nav(true,'Continue')}</div>`,
+ `<div class="panel"><div class="t">Apply</div>
+   <ul class="checklist"><li class="ok">${ICON.check}<span>Game graphics config: 6 values set in 3 files</span></li><li class="ok">${ICON.check}<span>Optimizations for windowed games: on</span></li>${gpu==='nvidia'?`<li class="ok">${ICON.check}<span>NVIDIA profile: written and read back from the driver</span></li>`:''}<li class="ok">${ICON.check}<span>CPU affinity: shortcut ready</span></li></ul>
+   ${nav(true,'Continue')}</div>`,
+ `<div class="panel"><div class="t">Start the game with the optimizations</div>
+   <p>Use the button or the BDO Optimized desktop shortcut. Then go back to your spot and wait about a minute before measuring.</p>
+   <ul class="checklist"><li class="ok">${ICON.check}<span>Black Desert running with mask 0x5554 (process 22610), ${dxName()}</span></li></ul>
+   <div class="inline-actions"><button class="btn">Launch with optimized settings</button></div>
+   ${nav(true,'Start measuring')}</div>`,
+ `<div class="panel"><div class="t">Measure after</div><p>Same spot, same camera, hands off.</p>${passes('After',true)}${nav(true,'See the result')}</div>`];
+ if(step===7){
+  const compared='Compared: config files, windowed optimizations'+(gpu==='nvidia'?', NVIDIA profile':'')+' and CPU affinity: all off before, all on after. Same DirectX, upscaler and other graphics settings in both runs.';
+  const V={
+   gain:{cls:'on',t:'Worth keeping',p:'Average FPS and 1% low were both higher with the settings, by more than normal variation.',
+     rows:[['Average FPS',84,90,'+6.5','+7%, better'],['1% low',51,57,'+6.1','+12%, better'],['Hitches, share of time',20,12,'1.9% to 1.1%','better']],extra:''},
+   flat:{cls:'',t:'Not worth it: no measurable difference',p:'Any change was smaller than about 5%, or hidden by normal variation. These settings aren\'t buying you FPS in this scene. Undoing them costs nothing.',
+     rows:[['Average FPS',84,85,'+0.9','+1%, no difference'],['1% low',51,50,'-0.4','-1%, no difference'],['Hitches, share of time',20,19,'1.9% to 1.8%','no difference']],extra:''},
+   worse:{cls:'',t:'Made it worse',p:'Your FPS was lower with the settings: -7.2 FPS (-8%). We recommend Undo.',
+     rows:[['Average FPS',90,84,'-7.2','-8%, worse'],['1% low',57,51,'-6.0','-11%, worse'],['Hitches, share of time',12,13,'1.1% to 1.3%','no difference']],extra:''},
+   bad:{cls:'',t:'Can\'t compare',p:'The upscaler changed from Off to DLSS Quality between the two sessions, so the difference can\'t be credited to the settings.',rows:[],extra:''}
+  }[verdict];
+  const acts=verdict==='bad'?'<button class="btn primary" data-step="-1">Measure again</button><button class="btn">Start over</button>':verdict==='worse'?'<button class="btn primary">Undo settings</button><button class="btn">Keep settings</button><button class="btn quiet">Details</button>':'<button class="btn primary">Keep settings</button><button class="btn">Undo settings</button>'+(mode==='quick'?'<button class="btn quiet">Run the thorough test</button>':'')+'<button class="btn quiet">Details</button>';
+  document.getElementById('stepbody').innerHTML=`<div class="panel"><div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap"><span class="seg" role="group" aria-label="Example verdicts"><button data-v="gain" aria-pressed="${verdict==='gain'}">Worth keeping</button><button data-v="flat" aria-pressed="${verdict==='flat'}">No difference</button><button data-v="worse" aria-pressed="${verdict==='worse'}">Worse</button><button data-v="bad" aria-pressed="${verdict==='bad'}">Can't compare</button></span><span class="example" style="margin:0">Example numbers, mockup switch</span></div>
+   <div class="verdict ${V.cls}">${V.t}</div><div style="font-size:12px;color:var(--text-3);margin-bottom:6px">${mode==='quick'?'Quick test, 2 + 2 passes, 1 restart':'Thorough test, 4 sessions, 3 restarts'}</div><p>${V.p}</p>
+   ${V.rows.length?`<div class="cmp"><span class="h">Measure</span><span class="h">Before (grey) and after (gold)</span><span class="h" style="text-align:right">Change</span><span class="h"></span>${V.rows.map(r=>`<span>${r[0]}</span><div class="bars"><div class="bar" style="width:${r[1]}%"></div><div class="bar after" style="width:${r[2]}%"></div></div><span class="d ${/better/.test(r[4])?'':'flat'}" style="${/worse/.test(r[4])?'color:var(--err)':''}">${r[3]}</span><span style="color:var(--text-2)">${r[4]}</span>`).join('')}</div><p style="font-size:12px">${compared}</p>`:''}
+   <div class="inline-actions" style="margin-top:14px">${acts}<button class="btn quiet" data-go="bench">Open the runs in Benchmarks</button></div></div>`;
+ } else document.getElementById('stepbody').innerHTML=B[step];
+}
+
+document.addEventListener('click',e=>{
+ const nb=e.target.closest('#nav button,[data-go]');
+ if(nb){const s=nb.dataset.s||nb.dataset.go;document.querySelectorAll('#nav button').forEach(b=>{if(b.dataset.s===s)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.querySelectorAll('.screen').forEach(x=>x.classList.toggle('on',x.id==='s-'+s));document.getElementById('scroll').scrollTop=0;return}
+ const x=e.target.closest('[data-x]');
+ if(x){open[x.dataset.x]=!open[x.dataset.x];render();return}
+ const st=e.target.closest('[data-step]');
+ if(st){step=Math.max(0,Math.min(7,step+(+st.dataset.step)));renderTest();return}
+ const v=e.target.closest('[data-v]');
+ if(v){verdict=v.dataset.v;renderTest();return}
+ const sw=e.target.closest('.switch');
+ if(sw){sw.setAttribute('aria-checked',sw.getAttribute('aria-checked')!=='true')}
+ const md=e.target.closest('[data-mode]');
+ if(md){mode=md.dataset.mode;renderTest();return}
+ const sg=e.target.closest('.seg button');
+ if(sg&&!sg.dataset.v){sg.parentElement.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===sg))}
+});
+document.getElementById('scn').addEventListener('change',e=>{cur=e.target.value;render();renderTest()});
+document.getElementById('gpu').addEventListener('change',e=>{gpu=e.target.value;render();renderTest()});
+document.getElementById('font').addEventListener('change',e=>document.documentElement.dataset.font=e.target.value);
+document.getElementById('minsize').addEventListener('change',e=>document.getElementById('win').classList.toggle('min',e.target.checked));
+/* mockup-only deep links for screenshots: #s=bench&scn=ok&gpu=amd&open=config&step=5&v=flat&min=1&scroll=600 */
+const H=new URLSearchParams(location.hash.slice(1));
+if(H.get("scn")){cur=H.get("scn");document.getElementById("scn").value=cur}
+if(H.get("gpu")){gpu=H.get("gpu");document.getElementById("gpu").value=gpu}
+if(H.get("font")){document.documentElement.dataset.font=H.get("font");document.getElementById("font").value=H.get("font")}
+if(H.get("open"))H.get("open").split(",").forEach(k=>open[k]=true);
+if(H.get("step"))step=+H.get("step");
+if(H.get("v"))verdict=H.get("v");
+if(H.get("min")){document.getElementById("win").classList.add("min");document.getElementById("minsize").checked=true}
+render();renderTest();
+if(H.get("s"))document.querySelector("#nav button[data-s="+H.get("s")+"]").click();
+if(H.get("scroll"))document.getElementById("scroll").scrollTop=+H.get("scroll");
+</script>
+</body>
+</html>

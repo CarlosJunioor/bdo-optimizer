@@ -267,13 +267,8 @@ pub const TWEAKS: &[Tweak] = &[
         txt_value: "1",
         xml_value: "true",
     },
-    // "I don't use the Character Optimization setting."
-    Tweak {
-        txt_key: "useFarPlayerOptimization",
-        xml_key: "useFarPlayerOptimization",
-        txt_value: "0",
-        xml_value: "false",
-    },
+    // Character Optimization is left alone. The guide turns it off to see every
+    // player, which costs FPS, so it is not this app's call to make.
 ];
 
 /// Patch `GameOption.txt` text: every [`TWEAKS`] key gets its `txt_value`.
@@ -288,7 +283,7 @@ pub fn patch_game_option(text: &str) -> (String, PatchStats) {
 /// [`patch_game_option`] with the target value chosen per setting.
 ///
 /// Restore uses this to write back the values a file *originally* had rather
-/// than the guide's, which is what lets it undo six settings without touching
+/// than the guide's, which is what lets it undo these settings without touching
 /// anything else in the file.
 pub fn patch_game_option_to(
     text: &str,
@@ -432,13 +427,34 @@ fn collect_attr_values(text: &str, tag_prefix: &str, out: &mut Vec<String>) {
     }
 }
 
+/// How far the tag starting at `rest` extends, or `None` when `rest` holds no
+/// complete tag at all.
+///
+/// Two bounds, and both matter. The closing `>` ends the tag — but a `<` before
+/// it means *this* element lost its own `>`, so the text beyond that point
+/// belongs to the next element. Without the `<` clamp the scan reads on into
+/// that neighbour and rewrites its `DataValue`; with no `>` anywhere, there is
+/// no tag here to speak of and the caller must leave the text verbatim rather
+/// than treat the rest of the document as one giant tag.
+///
+/// `set_attr_values` has always bounded on `['"', '<', '>']` for exactly this
+/// reason; these scanners bounded on `>` alone.
+fn game_option_tag_end(rest: &str) -> Option<usize> {
+    let close = rest.find('>')?;
+    Some(rest[..close].find('<').unwrap_or(close))
+}
+
 /// Every `DataValue` inside a `<GameOption Type="key" …>` tag, in order.
 fn collect_game_option_values(text: &str, key: &str, out: &mut Vec<String>) {
     let opener = format!("<GameOption Type=\"{key}\"");
     let mut rest = text;
     while let Some(found) = rest.find(&opener) {
         rest = &rest[found + opener.len()..];
-        let tag_end = rest.find('>').unwrap_or(rest.len());
+        // Stop where `set_game_option_values` stops, so the two stay aligned:
+        // an index harvested here is written back there by position.
+        let Some(tag_end) = game_option_tag_end(rest) else {
+            break;
+        };
         let (tag, after) = rest.split_at(tag_end);
         const ATTR: &str = "DataValue=\"";
         if let Some(attr_at) = tag.find(ATTR) {
@@ -454,7 +470,8 @@ fn collect_game_option_values(text: &str, key: &str, out: &mut Vec<String>) {
 /// Rewrite `DataValue` inside every `<GameOption Type="key" … />` tag.
 ///
 /// The `DataValue` must be found *within the same tag* as the matched `Type`,
-/// which is why the search is bounded by the tag's closing `>`. Some tags carry
+/// which is why the search is bounded by [`game_option_tag_end`] — the closing
+/// `>`, or an earlier `<` where this element lost its own `>`. Some tags carry
 /// a second discriminating attribute (`RenderPlayerColor` repeats with
 /// different `ColorType`s), so the tag — not the `Type` — is the unit of work.
 fn set_game_option_values(
@@ -472,8 +489,12 @@ fn set_game_option_values(
         out.push_str(&rest[..tag_start]);
         rest = &rest[tag_start..];
 
-        // Bound everything below to this tag.
-        let tag_end = rest.find('>').unwrap_or(rest.len());
+        // Bound everything below to this tag. No complete tag left means the
+        // document is truncated here: leave the remainder exactly as it is
+        // instead of rewriting a value out of whatever follows.
+        let Some(tag_end) = game_option_tag_end(rest) else {
+            break;
+        };
         let (tag, after) = rest.split_at(tag_end);
 
         const ATTR: &str = "DataValue=\"";
@@ -611,6 +632,39 @@ fn run_over(
         .collect()
 }
 
+/// Read-only probe of what [`apply_files`] would do to each file. Nothing is
+/// backed up, pinned, or written, so it is safe to run at any time — even with
+/// the game running.
+pub fn check_files(paths: &[PathBuf]) -> Vec<FileOutcome> {
+    paths
+        .iter()
+        .map(|path| FileOutcome {
+            path: path.clone(),
+            result: check_one(path),
+        })
+        .collect()
+}
+
+fn check_one(path: &Path) -> Result<FileChange, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read failed: {e}"))?;
+    let text = decode_latin1(&bytes);
+    let is_xml = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xml"));
+    let (_, stats) = if is_xml {
+        patch_game_variable(&text)
+    } else {
+        patch_game_option(&text)
+    };
+    Ok(if stats.found == 0 {
+        FileChange::NothingRecognized
+    } else if stats.changed == 0 {
+        FileChange::AlreadyOptimized
+    } else {
+        FileChange::Patched(stats.changed)
+    })
+}
+
 /// Back up (first time only) and patch every file.
 pub fn apply_files(root: &Path, paths: &[PathBuf], safe: &dyn Fn() -> bool) -> Vec<FileOutcome> {
     run_over(root, paths, safe, apply_one)
@@ -683,13 +737,13 @@ pub fn restore_files(root: &Path, paths: &[PathBuf], safe: &dyn Fn() -> bool) ->
 /// # Why the whole backup is not simply copied back
 ///
 /// The backup is a snapshot of the file the first time it was ever changed, and
-/// these files hold far more than the six settings this app touches — graphics,
+/// these files hold far more than the settings this app touches — graphics,
 /// controls, UI layout, keybinds. Copying it over the live file would silently
 /// throw away everything the user changed in the game since, which is not an
 /// undo of *this app's* work but of theirs. Apply-play-undo is an ordinary
 /// sequence, not an edge case.
 ///
-/// So the backup is read for what the six managed settings *were*, and only
+/// So the backup is read for what the managed settings *were*, and only
 /// those values are written into the file as it stands today. Same principle as
 /// the registry undo. The whole-file copy survives for the one case where it is
 /// the right answer: the live file is gone and there is nothing to merge into.
@@ -772,45 +826,74 @@ fn restore_one(root: &Path, path: &Path) -> Result<FileChange, String> {
 ///    it. Each is also opened *without* following reparse points and rejected
 ///    if it is one, so the chain contains no link that could be retargeted.
 #[must_use = "dropping the guard releases the directory pins"]
-struct DirGuard(#[allow(dead_code)] Vec<std::fs::File>);
+pub(crate) struct DirGuard(#[allow(dead_code)] Vec<std::fs::File>);
 
-/// Pin the directory chain and return the canonical path to operate on.
-fn pin_and_verify(root: &Path, path: &Path) -> Result<(DirGuard, PathBuf), String> {
+/// Pin every directory from `root` down to `dir`, returning the canonical `dir`.
+///
+/// `root_label` names the root in the refusals, because the same discipline
+/// guards paths outside this module — the windowed-optimizations undo record
+/// lives under the app data folder, not the BDO config folder — and a refusal
+/// has to say which one it means.
+pub(crate) fn pin_dir_chain(
+    root: &Path,
+    dir: &Path,
+    root_label: &str,
+) -> Result<(DirGuard, PathBuf), String> {
     let root = root
         .canonicalize()
-        .map_err(|e| format!("config folder unavailable: {e}"))?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| "path has no parent directory".to_string())?
+        .map_err(|e| format!("{root_label} is unavailable: {e}"))?;
+    let dir = dir
         .canonicalize()
         .map_err(|e| format!("containing folder unavailable: {e}"))?;
-    if !parent.starts_with(&root) {
-        return Err("resolves outside the BDO config folder — refusing to touch it".to_string());
+    if !dir.starts_with(&root) {
+        return Err(format!(
+            "resolves outside {root_label} — refusing to touch it"
+        ));
     }
-    let name = path
-        .file_name()
-        .ok_or_else(|| "path has no file name".to_string())?;
-    // The file itself may not exist yet (restore recreating it), so the target
-    // is built from the canonical parent rather than canonicalized directly.
-    let target = parent.join(name);
-    // The parent chain being clean is not enough: the leaf can be a link of its
-    // own, and reads/writes on the pathname would follow it straight out of the
-    // root. The backup is checked too, since restore reads through it.
-    reject_leaf_link(&target)?;
-    reject_leaf_link(&backup_path(&target))?;
 
     let mut handles = Vec::new();
     let mut current = root.clone();
     handles.push(pin_dir(&current)?);
-    for component in parent
+    for component in dir
         .strip_prefix(&root)
-        .map_err(|_| "containing folder is not under the config folder".to_string())?
+        .map_err(|_| format!("containing folder is not under {root_label}"))?
         .components()
     {
         current = current.join(component);
         handles.push(pin_dir(&current)?);
     }
-    Ok((DirGuard(handles), target))
+    Ok((DirGuard(handles), dir))
+}
+
+/// Pin the directory chain and return the canonical path to operate on.
+pub(crate) fn pin_chain(
+    root: &Path,
+    path: &Path,
+    root_label: &str,
+) -> Result<(DirGuard, PathBuf), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "path has no parent directory".to_string())?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| "path has no file name".to_string())?;
+    let (pinned, parent) = pin_dir_chain(root, parent, root_label)?;
+    // The file itself may not exist yet (restore recreating it), so the target
+    // is built from the canonical parent rather than canonicalized directly.
+    let target = parent.join(name);
+    // The parent chain being clean is not enough: the leaf can be a link of its
+    // own, and reads/writes on the pathname would follow it straight out of the
+    // root.
+    reject_leaf_link(&target)?;
+    Ok((pinned, target))
+}
+
+/// [`pin_chain`] for a config file, which is also reached through its backup.
+fn pin_and_verify(root: &Path, path: &Path) -> Result<(DirGuard, PathBuf), String> {
+    let (pinned, target) = pin_chain(root, path, "the BDO config folder")?;
+    // The backup is checked too, since restore reads through it.
+    reject_leaf_link(&backup_path(&target))?;
+    Ok((pinned, target))
 }
 
 /// Whether an open handle refers to a *name-surrogate* reparse point — a
@@ -822,7 +905,7 @@ fn pin_and_verify(root: &Path, path: &Path) -> Result<(DirGuard, PathBuf), Strin
 /// not surrogates, and rejecting them would lock out everyone whose Documents
 /// folder lives in OneDrive.
 #[cfg(windows)]
-fn is_name_surrogate(handle: &std::fs::File) -> std::io::Result<bool> {
+pub(crate) fn is_name_surrogate(handle: &std::fs::File) -> std::io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
@@ -874,7 +957,7 @@ fn reject_leaf_link(path: &Path) -> Result<(), String> {
 
 /// Open one directory so it cannot be renamed, deleted, or relinked, rejecting
 /// it outright if it is a link.
-fn pin_dir(dir: &Path) -> Result<std::fs::File, String> {
+pub(crate) fn pin_dir(dir: &Path) -> Result<std::fs::File, String> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -1376,10 +1459,11 @@ mod tests {
         let text = "<GameOption Type=\"AutoOptimization\" DataValue=\"true\"/>\n\
                     <GameOption Type=\"useFarPlayerOptimization\" DataValue=\"true\"/>\n";
         let (patched, stats) = patch_game_variable(text);
-        assert_eq!(stats.changed, 2);
+        // Character Optimization saves FPS, so a player who has it on keeps it.
+        assert_eq!(stats.changed, 1);
         assert!(patched.contains("<GameOption Type=\"AutoOptimization\" DataValue=\"false\"/>"));
         assert!(
-            patched.contains("<GameOption Type=\"useFarPlayerOptimization\" DataValue=\"false\"/>")
+            patched.contains("<GameOption Type=\"useFarPlayerOptimization\" DataValue=\"true\"/>")
         );
     }
 
@@ -1390,6 +1474,42 @@ mod tests {
         let (patched, stats) = patch_game_variable(text);
         assert_eq!(patched, text);
         assert_eq!(stats, PatchStats::default());
+    }
+
+    /// The same tag as `a_tag_without_datavalue_is_left_alone`, minus its
+    /// closing `>` — a game that crashed mid-write leaves exactly this. Bounding
+    /// only on `>` found the *next* element's `>`, so the `DataValue` search ran
+    /// into that element and rewrote its value, counting it as ours.
+    #[test]
+    fn a_tag_that_lost_its_closing_bracket_does_not_reach_the_next_element() {
+        let text =
+            "<GameOption Type=\"AutoOptimization\" ColorType=\"1\"/\n<Anything DataValue=\"7\"/>\n";
+        let (patched, stats) = patch_game_variable(text);
+        assert_eq!(patched, text, "an unrelated element was rewritten");
+        assert_eq!(stats, PatchStats::default());
+    }
+
+    /// No `>` anywhere after the opener: there is no tag here, so the text is
+    /// not a tag running to end of document and must come back verbatim.
+    #[test]
+    fn a_truncated_document_is_left_verbatim() {
+        let text = "<GameOption Type=\"AutoOptimization\" DataValue=\"true\"";
+        let (patched, stats) = patch_game_variable(text);
+        assert_eq!(patched, text);
+        assert_eq!(stats, PatchStats::default());
+    }
+
+    /// Harvest and rewrite must agree on where a tag ends, or restore writes a
+    /// value back into the wrong slot.
+    #[test]
+    fn collect_and_set_stop_at_the_same_place() {
+        let text = "<GameOption Type=\"SleepModeEnable\" DataValue=\"true\"/>\n\
+                    <GameOption Type=\"SleepModeEnable\"/\n<Anything DataValue=\"7\"/>\n";
+        let mut collected = Vec::new();
+        collect_game_option_values(text, "SleepModeEnable", &mut collected);
+        let (_, stats) = patch_game_variable(text);
+        assert_eq!(collected, vec!["true".to_string()]);
+        assert_eq!(collected.len(), stats.found);
     }
 
     #[test]
@@ -1458,6 +1578,29 @@ mod tests {
             &FileChange::NothingRecognized
         );
         assert!(!dir.join(format!("GameOption.txt{BACKUP_SUFFIX}")).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn check_files_reports_state_without_touching_anything() {
+        let dir = temp_dir("checkonly");
+        let file = dir.join("GameOption.txt");
+        std::fs::write(&file, GAME_OPTION).unwrap();
+        let paths = vec![file.clone()];
+
+        let probed = check_files(&paths);
+        assert_eq!(probed[0].result.as_ref().unwrap(), &FileChange::Patched(2));
+        // A probe is read-only: no edit, no backup.
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), GAME_OPTION);
+        assert!(!dir.join(format!("GameOption.txt{BACKUP_SUFFIX}")).exists());
+
+        apply_files(&dir, &paths, always_safe());
+        let probed = check_files(&paths);
+        assert_eq!(
+            probed[0].result.as_ref().unwrap(),
+            &FileChange::AlreadyOptimized
+        );
+
         std::fs::remove_dir_all(dir).unwrap();
     }
 

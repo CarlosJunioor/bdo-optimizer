@@ -30,6 +30,15 @@
 //!    `GetProcessAffinityMask`. It never requests `PROCESS_SET_INFORMATION` or
 //!    any write right, so it cannot trip the anti-cheat.
 //!
+//! 3. **Nothing auto-detected is elevated unasked.** Both surfaces that
+//!    elevate — the run-as-administrator `.lnk` and the `runas`/direct launch —
+//!    aim at a path that came from install detection, and none of detection's
+//!    sources is authenticated. Before either acts, [`launcher_trust`] reads the
+//!    launcher's and its folder's permissions from open handles and refuses a
+//!    path that a non-administrator could replace, unless the caller passes an
+//!    [`ElevationConsent::Given`] that the user gave after being shown that
+//!    exact path.
+//!
 //! No injection, no write handles into the protected process — the entire
 //! surface here is "launch with the right mask" plus "read back what stuck".
 //!
@@ -43,15 +52,16 @@
 //!   return [`LaunchError::UnsupportedPlatform`].
 //!
 //! The crate compiles on all three targets; only the Windows build carries the
-//! `windows`/`sysinfo` dependencies.
+//! `windows` dependency.
 
 mod common;
 mod error;
 
 pub use common::{
     build_cmd_arguments, build_launch_command_line, desktop_file_content, generate_taskset_command,
-    mask_to_cores, mask_to_hex, parse_mask_hex, shortcut_description, validate_mask, LaunchMethod,
-    ProcessAffinity, ShortcutOptions, DEFAULT_SHORTCUT_NAME, GAME_EXE, LAUNCHER_EXE,
+    mask_to_cores, mask_to_hex, parse_mask_hex, shortcut_description, validate_mask,
+    ElevationConsent, LaunchMethod, ProcessAffinity, ShortcutOptions, DEFAULT_SHORTCUT_NAME,
+    GAME_EXE, LAUNCHER_EXE,
 };
 pub use error::LaunchError;
 
@@ -59,9 +69,16 @@ pub use error::LaunchError;
 mod win;
 #[cfg(windows)]
 pub use win::{
-    create_shortcut, find_bdo_install, is_elevated, launch_with_affinity, read_process_affinity,
-    read_process_affinity_with_pid,
+    create_shortcut, find_bdo_install, find_process_id, is_elevated, launch_with_affinity,
+    launcher_trust, read_process_affinity, read_process_affinity_with_pid, shortcut_matches,
+    LauncherTrust,
 };
+
+/// BDO only runs on Windows, so elsewhere it is never running.
+#[cfg(not(windows))]
+pub fn find_process_id(_name: &str) -> Option<u32> {
+    None
+}
 
 #[cfg(target_os = "linux")]
 mod linux;

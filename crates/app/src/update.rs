@@ -100,7 +100,11 @@ impl App {
         }
     }
 
-    /// Sidebar row: update button / progress / result.
+    pub fn update_available(&self) -> bool {
+        matches!(self.update.status, UpdateStatus::Available(_))
+    }
+
+    /// Options row: update button / progress / result.
     pub fn update_row(&mut self, ui: &mut egui::Ui) {
         // Both workers block an update: restarting mid-job would abandon an
         // elevated child process either way.
@@ -115,7 +119,7 @@ impl App {
                             "{} Latest version",
                             egui_phosphor::regular::CHECK
                         ))
-                        .size(11.0)
+                        .size(14.0)
                         .color(theme::INK_3),
                     );
                 }
@@ -135,7 +139,7 @@ impl App {
                     let clicked = ui
                         .add_enabled_ui(!capturing, |ui| {
                             ui.add_sized(
-                                [ui.available_width(), 30.0],
+                                [180.0, 34.0],
                                 egui::Button::new(text)
                                     .fill(theme::ACCENT)
                                     .corner_radius(egui::CornerRadius::same(8)),
@@ -171,7 +175,7 @@ impl App {
                 UpdateStatus::Error(e) => {
                     ui.label(
                         egui::RichText::new(format!("Update failed: {e}"))
-                            .size(11.0)
+                            .size(14.0)
                             .color(theme::ERR),
                     )
                     .on_hover_text(
@@ -192,7 +196,7 @@ impl App {
 /// which for a portable install is user-writable. A same-user process could
 /// drop a `curl.exe` there and have it run with our administrator token, and the
 /// startup version check invokes it with no user action at all.
-fn hidden(program: &str) -> Command {
+pub(crate) fn hidden(program: &str) -> Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = Command::new(system32(program));
@@ -355,7 +359,7 @@ fn apply(
     // those, and a bare `remove_dir_all` at the end only ran on success — every
     // failed attempt left a full copy of a release behind.
     let tmp = StagingDir(crate::privdir::create("bdo-optimizer-update")?);
-    let tmp = tmp.0.as_path();
+    let tmp = tmp.0.path();
 
     progress("Downloading…");
     let zip = tmp.join("update.zip");
@@ -595,7 +599,11 @@ fn verify_checksum(zip: &mut impl std::io::Read, published: &str) -> Result<(), 
 }
 
 /// A staging directory removed when it goes out of scope, however that happens.
-struct StagingDir(PathBuf);
+///
+/// It carries the [`crate::privdir::PrivDir`] rather than a bare path so the
+/// pin that keeps the directory where it was created lives exactly as long as
+/// the directory does.
+struct StagingDir(crate::privdir::PrivDir);
 
 impl Drop for StagingDir {
     fn drop(&mut self) {

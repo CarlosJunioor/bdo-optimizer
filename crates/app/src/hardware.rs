@@ -4,9 +4,9 @@ use egui::RichText;
 
 use bdo_hw::{vcache_ccd_for_cpu, GpuDeviceType, GpuVendor};
 
-use crate::app::{App, Tab};
+use crate::app::App;
 use crate::format;
-use crate::theme::{self, core_map, screen_heading, section_card};
+use crate::theme::{self, core_map, section_card};
 
 use egui_phosphor::regular as icons;
 
@@ -20,12 +20,6 @@ impl App {
             });
             return;
         };
-
-        screen_heading(
-            ui,
-            "Inspect",
-            "What this machine is, and the affinity mask it should run Black Desert on.",
-        );
 
         section_card(ui, icons::CPU, "Processor", |ui| {
             ui.columns(2, |columns| {
@@ -59,7 +53,7 @@ impl App {
             });
         });
 
-        let continue_to_apply = self.recommendation_card(ui);
+        self.recommendation_card(ui);
 
         section_card(ui, icons::STACK, "Cache topology", |ui| {
             if det.cpu.caches.is_empty() {
@@ -193,18 +187,13 @@ impl App {
                 });
             }
         });
-
-        if continue_to_apply {
-            self.tab = Tab::Optimize;
-        }
     }
 
-    fn recommendation_card(&self, ui: &mut egui::Ui) -> bool {
+    fn recommendation_card(&self, ui: &mut egui::Ui) {
         let Some(det) = &self.detection else {
-            return false;
+            return;
         };
         let recommendation = &det.recommendation;
-        let mut continue_to_apply = false;
         section_card(ui, icons::PULSE, "Recommendation", |ui| {
             ui.label(RichText::new(&recommendation.explanation).color(theme::INK_2));
             match recommendation.topology_confirmed {
@@ -247,13 +236,6 @@ impl App {
                         }
                         ui.label(RichText::new(caption).color(theme::INK_2).size(12.5));
                     });
-                    ui.add_space(6.0);
-                    if ui
-                        .button(RichText::new("Continue to Apply").strong())
-                        .clicked()
-                    {
-                        continue_to_apply = true;
-                    }
                 }
                 None => {
                     ui.label(
@@ -264,7 +246,6 @@ impl App {
                 }
             }
         });
-        continue_to_apply
     }
 }
 

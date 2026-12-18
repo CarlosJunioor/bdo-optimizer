@@ -113,6 +113,7 @@ pub struct CaptureParams {
     pub observed_affinity_mask: String,
     pub cpu: String,
     pub gpu: String,
+    pub gpu_driver: Option<String>,
     pub store_dir: PathBuf,
     /// The game process whose affinity was verified before this capture was
     /// allowed to start, when one was running.
@@ -229,8 +230,29 @@ fn run(p: CaptureParams, stop: Arc<AtomicBool>, tx: Sender<CaptureMsg>, ctx: egu
             return;
         }
     };
+    // Run PresentMon out of a directory that holds only files we wrote, not the
+    // portable app folder it ships in. The capture is elevated, and Windows
+    // searches a child's own image directory before System32 for ordinary
+    // (non-KnownDLL) imports — PresentMon imports `tdh.dll` — so a same-user
+    // process could otherwise plant a DLL beside the hash-pinned executable and
+    // have it loaded under our administrator token. `staged` lives until this
+    // function returns, and removes the directory then, on every path.
+    #[cfg(windows)]
+    let staged = match crate::presentmon::stage(&p.presentmon_path) {
+        Ok(staged) => staged,
+        Err(e) => {
+            let _ = tx.send(CaptureMsg::Error(e));
+            ctx.request_repaint();
+            return;
+        }
+    };
+    #[cfg(windows)]
+    let presentmon_path = staged.exe().to_path_buf();
+    #[cfg(not(windows))]
+    let presentmon_path = p.presentmon_path.clone();
+
     let cfg = CaptureConfig {
-        presentmon_path: p.presentmon_path.clone(),
+        presentmon_path,
         process_name: GAME_EXE.to_string(),
         output_csv: p.output_csv.clone(),
     };
@@ -265,7 +287,7 @@ fn run(p: CaptureParams, stop: Arc<AtomicBool>, tx: Sender<CaptureMsg>, ctx: egu
         }
         // Bind to the verified process when there is one; fall back to "any
         // instance" only when the capture was armed before the game started.
-        let current = is_process_running(GAME_EXE).map(|pid| pid.as_u32());
+        let current = is_process_running(GAME_EXE);
         let running = match (p.verified_pid, current) {
             (Some(verified), Some(seen)) => seen == verified,
             (Some(_), None) => false,
@@ -400,6 +422,7 @@ fn run(p: CaptureParams, stop: Arc<AtomicBool>, tx: Sender<CaptureMsg>, ctx: egu
     let count = frames.len();
     let mut session = Session::new(p.label, p.cpu, p.gpu, frames);
     session.role = p.role;
+    session.gpu_driver = p.gpu_driver;
     session.expected_affinity_mask = Some(p.expected_affinity_mask.clone());
     session.observed_affinity_mask = Some(p.observed_affinity_mask);
     session.affinity_mask = (p.role == SessionRole::Optimized).then_some(p.expected_affinity_mask);

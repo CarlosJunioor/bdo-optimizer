@@ -21,6 +21,11 @@ pub enum LaunchError {
     /// The launcher path contains a character that `cmd.exe` would interpret
     /// rather than treat as part of the path. Carries the offending path.
     UnsafeForCmd(String),
+    /// The launcher, or the folder holding it, can be replaced by a principal
+    /// that is not an administrator — and the user has not confirmed that they
+    /// want it elevated anyway. Carries the exact path and the clause naming
+    /// why it was refused.
+    UntrustedLauncher { path: PathBuf, reason: String },
     /// This operation is not supported on the current operating system.
     UnsupportedPlatform,
     /// The user dismissed the UAC elevation prompt (`ERROR_CANCELLED`). This is a
@@ -53,6 +58,13 @@ impl fmt::Display for LaunchError {
                 "the game path {p:?} contains a character cmd.exe would interpret (% or a \
                  control character), so an optimized shortcut for it cannot be built safely — \
                  move or rename the install so its path has none"
+            ),
+            LaunchError::UntrustedLauncher { path, reason } => write!(
+                f,
+                "not elevating {}: {reason}. Any program running as you could put a different \
+                 binary there, and this action would start it as administrator — confirm the \
+                 launcher path on the Apply screen if you want to go ahead anyway",
+                path.display()
             ),
             LaunchError::UnsupportedPlatform => {
                 write!(f, "operation not supported on this platform")
